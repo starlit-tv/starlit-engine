@@ -8,7 +8,6 @@ import os
 import pathlib
 import queue
 import socket
-import statistics
 import subprocess
 import threading
 import time
@@ -16,6 +15,7 @@ import urllib.parse
 import urllib.request
 
 from fixture import Fixture, MIB
+from reporting import host_metadata, round_order, summarize, summarize_distribution
 
 try:
     import psutil
@@ -82,14 +82,14 @@ def launch_baseline(binary, root, storage, fixture, log):
     ), f"http://127.0.0.1:{port}"
 
 
-def baseline_url(base, process, fixture):
+def baseline_url(base, process, fixture, storage):
     def health():
         with request(base + "/echo", timeout=1) as response:
             return response.status == 200
     wait_until(health, process)
     active = post(base + "/settings", {"action": "get"})
-    if active.get("CacheSize") != 256 * MIB:
-        raise RuntimeError("baseline rejected the required cache setting")
+    if active.get("CacheSize") != 256 * MIB or active.get("UseDisk") != (storage == "disk"):
+        raise RuntimeError("baseline rejected the required cache profile")
     result = post(base + "/torrents", {"action": "add", "link": fixture.url, "save_to_db": False})
     torrent_hash = result["hash"]
     if torrent_hash.lower() != fixture.info_hash.hex():
@@ -139,6 +139,8 @@ def read_range(url, fixture, offset, count, label):
     first = None
     last = start
     max_gap = 0
+    stalls = 0
+    stalled_seconds = 0.0
     received = 0
     with request(url, headers={"Range": f"bytes={offset}-{end}", "Accept-Encoding": "identity"}) as response:
         if response.status != 206 or response.headers.get("Content-Range") != f"bytes {offset}-{end}/{len(fixture.payload)}":
@@ -151,7 +153,11 @@ def read_range(url, fixture, offset, count, label):
             if first is None:
                 first = now
             else:
-                max_gap = max(max_gap, now - last)
+                gap = now - last
+                max_gap = max(max_gap, gap)
+                if gap >= 0.050:
+                    stalls += 1
+                    stalled_seconds += gap
             last = now
             if chunk != fixture.payload[offset + received:offset + received + len(chunk)]:
                 raise RuntimeError(f"{label}: corrupt payload at {received}")
@@ -162,6 +168,7 @@ def read_range(url, fixture, offset, count, label):
     return {"label": label, "bytes": count, "first_byte_ms": (first - start) * 1000,
             "elapsed_ms": (last - start) * 1000, "mib_per_s": count / MIB / max(last - start, 1e-6),
             "max_gap_ms": max_gap * 1000,
+            "stalls_over_50_ms": stalls, "stalled_ms": stalled_seconds * 1000,
             "seed_bytes": after["seed_bytes"] - before["seed_bytes"],
             "duplicate_block_bytes": after["duplicate_block_bytes"] - before["duplicate_block_bytes"]}
 
@@ -242,7 +249,7 @@ def trial(engine, binary, root, args):
                 process, locator = launch_candidate(binary, root, args.storage, fixture, log)
             resources = Resources(process.pid)
             stage = "prepare"
-            url = baseline_url(locator, process, fixture) if engine == "baseline" else candidate_url(process, locator)
+            url = baseline_url(locator, process, fixture, args.storage) if engine == "baseline" else candidate_url(process, locator)
             ready_ms = (time.perf_counter() - start) * 1000
             count = args.sample_mib * MIB
             seek = len(fixture.payload) - count
@@ -268,27 +275,6 @@ def trial(engine, binary, root, args):
                 stop_process(process)
 
 
-def summary(rows):
-    result = {}
-    for engine in dict.fromkeys(row["engine"] for row in rows):
-        group = [row for row in rows if row["engine"] == engine]
-        good = [row for row in group if row["ok"]]
-        if not group:
-            continue
-        value = {"successes": len(good), "trials": len(group)}
-        for name in ("ready_ms", "launch_to_first_byte_ms", "peak_sampled_rss_mib", "cpu_seconds",
-                     "seed_bytes", "duplicate_block_bytes", "serving_peers"):
-            values = [row[name] for row in good if row[name] is not None]
-            value[name] = statistics.median(values) if values else None
-        for label in dict.fromkeys(item["label"] for row in good for item in row["ranges"]):
-            ranges = [item for row in good for item in row["ranges"] if item["label"] == label]
-            value[label] = {name: statistics.median(item[name] for item in ranges) if ranges else None
-                            for name in ("first_byte_ms", "elapsed_ms", "mib_per_s", "max_gap_ms",
-                                         "seed_bytes", "duplicate_block_bytes")}
-        result[engine] = value
-    return result
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=pathlib.Path)
@@ -305,6 +291,7 @@ def main():
                         help="additional sequential read, optionally larger than cache capacity")
     parser.add_argument("--storage", choices=("memory", "disk"), default="memory")
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--order-offset", type=int, default=0, help="offset into balanced engine order permutations")
     args = parser.parse_args()
     binaries = {name: path.resolve(strict=True) for name, path in
                 (("baseline", args.baseline), ("previous", args.previous),
@@ -317,20 +304,20 @@ def main():
     args.output = args.output.resolve()
     args.output.mkdir()
     rows = []
+    host = host_metadata()
     for index in range(args.repeat):
-        names = list(binaries)
-        rotation = index % len(names)
-        names = names[rotation:] + names[:rotation]
-        for name in names:
+        for position, name in enumerate(round_order(binaries, index + args.order_offset)):
             row = trial(name, binaries[name], args.output / f"{index + 1}-{name}", args)
+            row.update(round=index + 1, order=position + 1)
             rows.append(row)
             print(json.dumps(row), flush=True)
     report = {"configuration": {"size_mib": args.size_mib, "sample_mib": args.sample_mib,
               "rate_mib": args.rate_mib, "storage": args.storage, "repeat": args.repeat,
               "peer_count": args.peer_count, "piece_kib": args.piece_kib,
-              "long_read_mib": args.long_read_mib},
+              "long_read_mib": args.long_read_mib, "order_offset": args.order_offset},
+              "host": host, "host_end": host_metadata(),
               "binary_sha256": {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in binaries.items()},
-              "summary": summary(rows), "trials": rows}
+              "summary": summarize(rows), "distribution": summarize_distribution(rows), "trials": rows}
     (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report["summary"], indent=2))
     return 0 if all(row["ok"] for row in rows) else 1

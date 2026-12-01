@@ -563,8 +563,9 @@ public:
         session_.set_alert_notify(std::move(wake));
     }
 
-    bool has_waiting_readers() const noexcept override {
-        return stream_bridge_->has_waiting_readers();
+    bool has_latency_sensitive_work() const noexcept override {
+        return !pending_.empty() || !pending_prepares_.empty() ||
+            stream_bridge_->has_waiting_readers();
     }
 
     std::chrono::milliseconds idle_wait_hint() override {
@@ -2050,8 +2051,11 @@ private:
             });
         } else {
             try {
+                // Apply the bounded stream schedule before letting the peer
+                // picker download from the selected file.
+                auto event = prepared_event(alert.handle, id, pending->second);
                 alert.handle.unset_flags(lt::torrent_flags::upload_mode);
-                events.push_back(prepared_event(alert.handle, id, pending->second));
+                events.push_back(std::move(event));
                 request_resume_save(
                     alert.handle,
                     lt::torrent_handle::only_if_modified |

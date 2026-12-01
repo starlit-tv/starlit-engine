@@ -285,7 +285,7 @@ struct LibtorrentStreamBridge::Impl {
     struct PieceWaiter {
         std::mutex mutex;
         std::condition_variable ready;
-        std::shared_ptr<std::vector<char>> data;
+        cache::VerifiedPiece data;
         std::string error;
         bool done = false;
         bool cancelled = false;
@@ -655,7 +655,7 @@ struct LibtorrentStreamBridge::Impl {
         };
         std::size_t seen_finished = 0;
         while (cursor < slice.end) {
-            std::shared_ptr<std::vector<char>> verified;
+            cache::VerifiedPiece verified;
             std::uint64_t unverified_end = cursor;
             {
                 std::unique_lock lock(waiter->mutex);
@@ -695,10 +695,10 @@ struct LibtorrentStreamBridge::Impl {
                 }
             }
             if (verified) {
-                if (slice.end > verified->size()) {
+                if (slice.end > verified.size()) {
                     return false;
                 }
-                const auto bytes = std::span<const char>(*verified).subspan(
+                const auto bytes = verified.bytes().subspan(
                     static_cast<std::size_t>(cursor),
                     static_cast<std::size_t>(slice.end - cursor)
                 );
@@ -1465,9 +1465,13 @@ struct LibtorrentStreamBridge::Impl {
             fail_piece(key, alert.error ? alert.error.message() : "verified piece is empty");
             return;
         }
-        auto data = std::make_shared<std::vector<char>>(
-            alert.buffer.get(),
-            alert.buffer.get() + alert.size
+        // read_piece_alert owns the verified bytes through a shared array.
+        // Keep that owner alive through cache eviction and HTTP delivery,
+        // rather than allocating and copying the complete piece again.
+        auto owner = std::make_shared<boost::shared_array<char>>(alert.buffer);
+        const cache::VerifiedPiece data(
+            std::shared_ptr<const char>(std::move(owner), alert.buffer.get()),
+            static_cast<std::size_t>(alert.size)
         );
         last_ready_pieces.insert_or_assign(key.torrent_id, key.piece);
         piece_cache.put(key, data);
@@ -1483,7 +1487,7 @@ struct LibtorrentStreamBridge::Impl {
 
     static void complete_waiter(
         const std::shared_ptr<PieceWaiter>& waiter,
-        std::shared_ptr<std::vector<char>> data,
+        cache::VerifiedPiece data,
         std::string error
     ) {
         {
