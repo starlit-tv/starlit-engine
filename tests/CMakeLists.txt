@@ -19,7 +19,6 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/cache/verified_piece_cache.cpp
     disk_cache_manager_test.cpp
     ${PROJECT_SOURCE_DIR}/src/cache/disk_cache_manager.cpp
-    disk_cache_policy_integration_test.cpp
     engine_api_test.cpp
     file_selection_test.cpp
     ${PROJECT_SOURCE_DIR}/src/torrent/file_selection.cpp
@@ -29,13 +28,15 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/scheduler/stream_demand_plan.cpp
     retention_plan_test.cpp
     ${PROJECT_SOURCE_DIR}/src/scheduler/retention_plan.cpp
+    stream_throttle_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/scheduler/stream_throttle.cpp
     random_bytes_test.cpp
     ${PROJECT_SOURCE_DIR}/src/security/random_bytes.cpp
 )
 
 target_link_libraries(nuvio_engine_tests PRIVATE Nuvio::Engine)
 if(NUVIO_ENGINE_ENABLE_LIBTORRENT)
-    target_sources(nuvio_engine_tests PRIVATE libtorrent_piece_storage_test.cpp)
+    target_sources(nuvio_engine_tests PRIVATE libtorrent_piece_storage_test.cpp disk_cache_policy_integration_test.cpp)
     target_link_libraries(nuvio_engine_tests PRIVATE torrent-rasterbar)
     if(APPLE)
         target_sources(
@@ -71,5 +72,6 @@ target_link_libraries(nuvio_engine_c_api_smoke PRIVATE Nuvio::Engine)
 add_test(NAME nuvio_engine_c_api_smoke COMMAND nuvio_engine_c_api_smoke)
 
 if(WIN32)
+    target_compile_definitions(nuvio_engine_tests PRIVATE NOMINMAX)
     target_link_libraries(nuvio_engine_tests PRIVATE ws2_32 bcrypt)
 endif()

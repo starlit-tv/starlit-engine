@@ -43,6 +43,7 @@ target_sources(
         src/scheduler/piece_scheduler.cpp
         src/scheduler/retention_plan.cpp
         src/scheduler/stream_demand_plan.cpp
+        src/scheduler/stream_throttle.cpp
         src/security/random_bytes.cpp
         src/storage/atomic_file.cpp
         src/storage/memory_piece_store.cpp
@@ -94,6 +95,7 @@ target_include_directories(
 target_compile_features(nuvio_engine PUBLIC cxx_std_20)
 target_link_libraries(nuvio_engine PUBLIC Threads::Threads)
 if(WIN32)
+    target_compile_definitions(nuvio_engine PRIVATE NOMINMAX)
     target_link_libraries(nuvio_engine PRIVATE ws2_32 bcrypt crypt32)
     set_target_properties(nuvio_engine PROPERTIES PREFIX "")
     if(NUVIO_ENGINE_BUILD_SHARED)
@@ -164,6 +166,16 @@ if(NUVIO_ENGINE_BUILD_TESTS)
         )
         target_link_libraries(nuvio_engine_tests PRIVATE torrent-rasterbar)
     endif()
+endif()
+
+option(NUVIO_ENGINE_BUILD_BENCHMARK_DRIVER "Build the private torrent benchmark driver" OFF)
+if(NUVIO_ENGINE_BUILD_BENCHMARK_DRIVER)
+    if(NOT NUVIO_ENGINE_ENABLE_LIBTORRENT)
+        message(FATAL_ERROR "The benchmark driver requires the real libtorrent backend")
+    endif()
+    add_executable(starlit_benchmark_driver benchmarks/driver.cpp)
+    target_link_libraries(starlit_benchmark_driver PRIVATE Nuvio::Engine)
+    target_compile_features(starlit_benchmark_driver PRIVATE cxx_std_20)
 endif()
 
 install(

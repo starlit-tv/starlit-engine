@@ -49,6 +49,7 @@ public:
         std::string torrent_id,
         std::optional<std::size_t> requested_index,
         std::string filename_hint,
+        std::uint32_t stream_flags,
         std::uint64_t& request_id
     );
     [[nodiscard]] nuvio_engine_status remove_torrent(
@@ -85,19 +86,20 @@ private:
         std::string torrent_id;
         std::string stream_id;
         std::uint32_t file_index = 0;
+        std::uint32_t stream_flags = 0;
         torrent::TorrentFileInfo file;
         std::uint64_t target_bytes = 0;
     };
 
     [[nodiscard]] nuvio_engine_status enqueue(Command command, std::uint64_t& request_id);
     void wake();
+    void wake_for_alerts();
     void run();
     void process_command(Command command);
     void collect_backend_events();
     void refresh_stats();
     void push_event(torrent::BackendEvent event);
 
-    std::unique_ptr<torrent::ProtocolBackend> backend_;
     std::string save_path_;
     const std::size_t command_capacity_;
     const std::size_t event_capacity_;
@@ -114,10 +116,14 @@ private:
     std::thread worker_;
     bool stopping_ = false;
     bool wake_pending_ = false;
+    bool alert_wake_pending_ = false;
+    std::chrono::steady_clock::time_point last_iteration_end_{};
     std::chrono::steady_clock::time_point next_stats_refresh_{};
     std::uint64_t next_request_id_ = 1;
     std::uint64_t next_sequence_ = 1;
     std::uint64_t dropped_events_ = 0;
+    // Destroy the backend and its wake callbacks before the runtime synchronization state.
+    std::unique_ptr<torrent::ProtocolBackend> backend_;
 };
 
 }

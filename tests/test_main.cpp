@@ -8,6 +8,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -129,9 +130,19 @@ std::string send_http_request(const std::uint16_t port, const std::string& reque
 
 }
 
-int main() {
+int main(const int argc, char** argv) {
+    if (argc > 2) {
+        std::cerr << "usage: nuvio_engine_tests [name-substring]\n";
+        return 2;
+    }
+    const std::string_view filter = argc == 2 ? argv[1] : "";
+    std::size_t selected = 0;
     std::size_t failures = 0;
     for (const auto& [name, test] : nuvio::test::registry()) {
+        if (name.find(filter) == std::string::npos) {
+            continue;
+        }
+        ++selected;
         try {
             test();
             std::cout << "PASS " << name << '\n';
@@ -140,6 +151,6 @@ int main() {
             std::cerr << "FAIL " << name << ": " << error.what() << '\n';
         }
     }
-    std::cout << nuvio::test::registry().size() << " tests, " << failures << " failures\n";
-    return failures == 0 ? 0 : 1;
+    std::cout << selected << " tests, " << failures << " failures\n";
+    return selected != 0 && failures == 0 ? 0 : 1;
 }

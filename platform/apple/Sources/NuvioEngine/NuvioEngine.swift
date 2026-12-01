@@ -177,7 +177,8 @@ public actor NuvioEngine {
     public func prepareStream(
         torrentID: String,
         fileIndex: UInt32? = nil,
-        filenameHint: String? = nil
+        filenameHint: String? = nil,
+        mode: NuvioStreamMode = .playback
     ) async throws -> NuvioStream {
         try validateTorrentID(torrentID)
         if let filenameHint {
@@ -197,6 +198,7 @@ public actor NuvioEngine {
                 request.torrent_id = torrentPointer
                 request.file_index = fileIndex ?? UInt32.max
                 request.filename_hint = hintPointer
+                request.flags = mode.rawValue
                 return try submit { handle, requestID in
                     nuvio_engine_prepare_stream(handle, &request, &requestID)
                 }

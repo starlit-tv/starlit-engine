@@ -31,6 +31,13 @@ public struct NuvioTorrentFile: Sendable, Equatable {
     public let pathWasTruncated: Bool
 }
 
+/// Playback and download policies for the native streaming scheduler.
+public enum NuvioStreamMode: UInt32, Sendable, CaseIterable {
+    case playback = 0
+    case verifiedPlayback = 1
+    case download = 2
+}
+
 public struct NuvioStream: Sendable, Equatable {
     public let id: String
     public let url: URL
