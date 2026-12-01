@@ -1,6 +1,7 @@
 #ifndef NUVIO_ENGINE_PROTOCOL_BACKEND_HPP
 #define NUVIO_ENGINE_PROTOCOL_BACKEND_HPP
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -154,7 +155,8 @@ public:
         std::uint64_t request_id,
         const std::string& torrent_id,
         std::uint32_t file_index,
-        TorrentFileInfo file
+        TorrentFileInfo file,
+        std::uint32_t stream_flags
     ) = 0;
     virtual void remove_torrent(
         std::uint64_t request_id,
@@ -170,6 +172,14 @@ public:
     ) = 0;
     virtual void shutdown() = 0;
     virtual void set_wakeup(std::function<void()>) {
+    }
+    // Wakeup for backend alert notifications; the runtime coalesces these.
+    virtual void set_alert_wakeup(std::function<void()>) {
+    }
+    // Longest time the runtime may sleep before it has to poll again when no
+    // command or wakeup arrives.
+    [[nodiscard]] virtual std::chrono::milliseconds idle_wait_hint() {
+        return std::chrono::milliseconds(25);
     }
     [[nodiscard]] virtual std::vector<BackendEvent> pop_events() = 0;
     [[nodiscard]] virtual BackendStats statistics() = 0;
