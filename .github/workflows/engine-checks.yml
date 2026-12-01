@@ -64,6 +64,10 @@ jobs:
             reference=(--previous build/benchmark-reference/previous)
           fi
           python -B benchmarks/compare.py --baseline build/native/TorrServer --candidate build/native/starlit_benchmark_driver "${reference[@]}" --peer-count 2 --piece-kib 1024 --size-mib 384 --sample-mib 16 --long-read-mib 300 --rate-mib 32 --repeat 1 --output build/benchmark-stress
+      - name: Public open-source torrent diagnostic
+        if: contains(github.event.pull_request.labels.*.name, 'native-qualification')
+        timeout-minutes: 5
+        run: python -B benchmarks/public_smoke.py --candidate build/native/starlit_benchmark_driver --output build/public-swarm
       - name: Upload benchmark measurements
         if: always() && contains(github.event.pull_request.labels.*.name, 'benchmark')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -73,6 +77,7 @@ jobs:
             build/benchmark-results/results.json
             build/benchmark-disk/results.json
             build/benchmark-stress/results.json
+            build/public-swarm/results.json
           if-no-files-found: warn
   windows-core:
     name: Windows core and C ABI
@@ -106,7 +111,8 @@ jobs:
             $contents = [IO.File]::ReadAllText($_.FullName).Replace("`r`n", "`n")
             [IO.File]::WriteAllText($_.FullName, $contents)
           }
-          $root = Join-Path $env:ProgramFiles 'OpenSSL-Win64'
+          # The hosted image installs the full SDK under Program Files/OpenSSL.
+          $root = Join-Path $env:ProgramFiles 'OpenSSL'
           if (!(Test-Path "$root/include/openssl/ssl.h")) {
             throw 'Runner OpenSSL development headers are missing'
           }

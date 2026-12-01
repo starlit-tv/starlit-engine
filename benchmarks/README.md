@@ -45,6 +45,11 @@ tests memory and disk playback, exercises the shared C ABI, and creates
 ARM64 Android test executables for manual testing on a device with API 24
 or later. The Android artifact is not an app or a release package; its
 native tests must be run separately on the target device.
+The same qualification label also attempts a bounded public-swarm diagnostic
+using the official Ubuntu server installation image. This external-network
+measurement is reported separately from deterministic performance comparisons.
+It validates selected complete pieces against the official torrent hashes;
+an unavailable swarm is reported as unavailable, not as a passing test.
 
 The output directory must not exist. Each trial validates exact byte length,
 HTTP range and content, records failures without silently discarding them,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare exact range delivery on a private, controlled single-peer torrent."""
+"""Compare exact range delivery on a private, controlled torrent."""
 import argparse
 import hashlib
 import json
