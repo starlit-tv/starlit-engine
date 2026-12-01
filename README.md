@@ -45,6 +45,10 @@ ctest --test-dir build/native --output-on-failure
 
 For JVM wrapper unit tests, run the Gradle wrapper in `platform/jvm`. Platform packaging and device-level streaming must be qualified separately before adoption.
 
+## Benchmarks
+
+See [the reproducible engine comparison](benchmarks/README.md) for private-torrent range delivery, throughput, memory, and CPU measurement. A `benchmark`-labeled pull request runs the comparison against a hash-pinned bundled desktop TorrServer binary on the Linux native test runner.
+
 ## License
 
 Derived from Nuvio Engine, licensed under the [GNU General Public License v3.0 or later](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for dependency licensing.

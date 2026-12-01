@@ -1,0 +1,175 @@
+"""Deterministic private torrent and a single loopback BitTorrent seed."""
+import hashlib
+import http.server
+import socket
+import struct
+import threading
+import time
+import urllib.parse
+
+PIECE = 256 * 1024
+MIB = 1024 * 1024
+
+
+def bencode(value):
+    if isinstance(value, bytes):
+        return str(len(value)).encode() + b":" + value
+    if isinstance(value, int):
+        return b"i" + str(value).encode() + b"e"
+    if isinstance(value, dict):
+        return b"d" + b"".join(bencode(k) + bencode(value[k]) for k in sorted(value)) + b"e"
+    raise TypeError(type(value))
+
+
+def read_exact(sock, count):
+    result = bytearray()
+    while len(result) < count:
+        chunk = sock.recv(count - len(result))
+        if not chunk:
+            raise EOFError("peer disconnected")
+        result.extend(chunk)
+    return bytes(result)
+
+
+def message(sock, kind, body=b""):
+    sock.sendall(struct.pack(">IB", len(body) + 1, kind) + body)
+
+
+class Fixture:
+    def __init__(self, size_mib, rate_mib):
+        # Distinct SHA-1 hashes for each piece; no identical zero-filled pieces.
+        size = size_mib * MIB
+        self.payload = hashlib.shake_256(b"starlit-engine-benchmark-v1").digest(size)
+        self.rate = rate_mib * MIB
+        self.info = bencode({
+            b"length": size, b"name": b"fixture.mp4", b"piece length": PIECE,
+            b"pieces": b"".join(hashlib.sha1(self.payload[i:i + PIECE]).digest()
+                                for i in range(0, size, PIECE)), b"private": 1,
+        })
+        self.info_hash = hashlib.sha1(self.info).digest()
+        self.stopped = threading.Event()
+        self.lock = threading.Lock()
+        self.sockets = set()
+        self.active_ports = set()
+        self.workers = []
+        self.bytes_sent = 0
+        self.failures = []
+        fixture = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                url = urllib.parse.urlsplit(self.path)
+                peer_port = None
+                if url.path == "/fixture.torrent":
+                    body = fixture.torrent
+                elif url.path == "/announce":
+                    query = urllib.parse.parse_qs(url.query)
+                    port = int(query.get("port", ["0"])[0])
+                    body = b"d8:intervali60e5:peers0:e"
+                    if query.get("event") != ["stopped"] and 0 < port < 65536:
+                        peer_port = port
+                else:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Type", "application/x-bittorrent")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                if peer_port is not None:
+                    fixture.connect(peer_port)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+        self.torrent = b"d8:announce" + bencode((self.base + "/announce").encode()) + b"4:info" + self.info + b"e"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self):
+        return self.base + "/fixture.torrent"
+
+    def connect(self, port):
+        with self.lock:
+            if self.stopped.is_set() or port in self.active_ports:
+                return
+            self.active_ports.add(port)
+            worker = threading.Thread(target=self._serve, args=(port,), daemon=True)
+            self.workers.append(worker)
+            worker.start()
+
+    def _serve(self, port):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                sock.settimeout(60)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                with self.lock:
+                    self.sockets.add(sock)
+                self._exchange(sock)
+        except (OSError, EOFError, ValueError) as error:
+            if not self.stopped.is_set():
+                with self.lock:
+                    self.failures.append(str(error))
+        finally:
+            with self.lock:
+                self.active_ports.discard(port)
+                self.sockets = {item for item in self.sockets if item.fileno() != -1}
+
+    def _exchange(self, sock):
+        sock.sendall(b"\x13BitTorrent protocol" + bytes(8) + self.info_hash + b"-SLTEST-012345678901")
+        handshake = read_exact(sock, 68)
+        if handshake[0] != 19 or handshake[28:48] != self.info_hash:
+            raise ValueError("unexpected peer handshake")
+        pieces = (len(self.payload) + PIECE - 1) // PIECE
+        bitfield = bytes((0xff << (8 - min(8, pieces - i))) & 255 for i in range(0, pieces, 8))
+        message(sock, 5, bitfield)
+        message(sock, 1)
+        next_send = time.perf_counter()
+        while not self.stopped.is_set():
+            length = struct.unpack(">I", read_exact(sock, 4))[0]
+            if length == 0:
+                continue
+            if length > MIB:
+                raise ValueError("oversized peer message")
+            request = read_exact(sock, length)
+            if request[0] != 6:
+                continue
+            if len(request) != 13:
+                raise ValueError("invalid block request")
+            piece, start, count = struct.unpack(">III", request[1:])
+            offset = piece * PIECE + start
+            if not (0 < count <= 16384 and start + count <= PIECE and offset + count <= len(self.payload)):
+                raise ValueError("out-of-range block request")
+            if self.rate:
+                next_send = max(next_send, time.perf_counter()) + count / self.rate
+                if self.stopped.wait(max(0, next_send - time.perf_counter())):
+                    return
+            message(sock, 7, struct.pack(">II", piece, start) + self.payload[offset:offset + count])
+            with self.lock:
+                self.bytes_sent += count
+
+    def close(self):
+        self.stopped.set()
+        self.server.shutdown()
+        self.server.server_close()
+        with self.lock:
+            sockets = list(self.sockets)
+        for sock in sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            sock.close()
+        self.thread.join(timeout=2)
+        for worker in self.workers:
+            worker.join(timeout=2)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()

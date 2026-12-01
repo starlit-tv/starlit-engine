@@ -100,7 +100,6 @@ private:
     void refresh_stats();
     void push_event(torrent::BackendEvent event);
 
-    std::unique_ptr<torrent::ProtocolBackend> backend_;
     std::string save_path_;
     const std::size_t command_capacity_;
     const std::size_t event_capacity_;
@@ -123,6 +122,8 @@ private:
     std::uint64_t next_request_id_ = 1;
     std::uint64_t next_sequence_ = 1;
     std::uint64_t dropped_events_ = 0;
+    // Destroy the backend and its wake callbacks before the runtime synchronization state.
+    std::unique_ptr<torrent::ProtocolBackend> backend_;
 };
 
 }

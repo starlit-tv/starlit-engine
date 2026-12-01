@@ -22,11 +22,34 @@ jobs:
         with:
           persist-credentials: false
       - name: Configure pinned native backend
-        run: cmake -S . -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DNUVIO_ENGINE_ENABLE_LIBTORRENT=ON -DNUVIO_ENGINE_BUILD_TESTS=ON
+        run: cmake -S . -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DNUVIO_ENGINE_ENABLE_LIBTORRENT=ON -DNUVIO_ENGINE_BUILD_TESTS=ON -DNUVIO_ENGINE_BUILD_BENCHMARK_DRIVER=ON
       - name: Build
         run: cmake --build build/native --parallel 3
       - name: Test
         run: ctest --test-dir build/native --output-on-failure
+      - name: Compare bundled desktop TorrServer
+        if: contains(github.event.pull_request.labels.*.name, 'benchmark')
+        timeout-minutes: 8
+        run: |
+          curl --fail --location --retry 2 --max-time 120 \
+            https://raw.githubusercontent.com/starlit-tv/starlit-desktop/66569b8d308713b7c488a9375158bba3469fe79e/composeApp/src/desktopMain/torrserver/linux-amd64/TorrServer \
+            --output build/native/TorrServer
+          echo 'bf7ebb12dad1b6d052367d22c028321491937c05bf4321f31e1da507ddb744cc  build/native/TorrServer' | sha256sum --check
+          chmod +x build/native/TorrServer
+          python -B benchmarks/compare.py --baseline build/native/TorrServer --candidate build/native/starlit_benchmark_driver --output build/benchmark-results
+      - name: Compare disk-cache profiles
+        if: contains(github.event.pull_request.labels.*.name, 'benchmark')
+        timeout-minutes: 8
+        run: python -B benchmarks/compare.py --baseline build/native/TorrServer --candidate build/native/starlit_benchmark_driver --storage disk --output build/benchmark-disk
+      - name: Upload benchmark measurements
+        if: always() && contains(github.event.pull_request.labels.*.name, 'benchmark')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-benchmark
+          path: |
+            build/benchmark-results/results.json
+            build/benchmark-disk/results.json
+          if-no-files-found: warn
   windows-core:
     name: Windows core and C ABI
     runs-on: windows-2022

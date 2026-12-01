@@ -45,6 +45,25 @@ constexpr std::size_t maximum_request_head_size = 16 * 1024;
 // The socket receive timeout only bounds one idle recv(); a client that sends a
 // byte every few seconds would otherwise hold a worker for hours.
 constexpr std::chrono::seconds request_head_deadline{10};
+#if defined(_WIN32)
+// Winsock shutdown does not reliably interrupt an already-blocked socket call.
+// Nonblocking I/O and bounded readiness waits keep cancellation responsive.
+constexpr std::chrono::seconds socket_idle_timeout{5};
+
+int wait_for_socket(const NativeSocket socket, const bool write = false) {
+    fd_set ready;
+    FD_ZERO(&ready);
+    FD_SET(socket, &ready);
+    timeval interval{0, 100000};
+    return select(0, write ? nullptr : &ready, write ? &ready : nullptr,
+                  nullptr, &interval);
+}
+
+bool make_nonblocking(const NativeSocket socket) {
+    u_long enabled = 1;
+    return ioctlsocket(socket, FIONBIO, &enabled) == 0;
+}
+#endif
 // A response write must keep up with this rate (after a 30 s grace), so a client
 // that drains the socket one byte at a time cannot hold a worker either.
 constexpr std::chrono::seconds response_write_grace{30};
@@ -120,7 +139,11 @@ void monitor_client_disconnect(
         FD_ZERO(&exceptional);
         FD_SET(socket, &readable);
         FD_SET(socket, &exceptional);
-        const auto ready = select(0, &readable, nullptr, &exceptional, nullptr);
+        timeval interval{0, 100000};
+        const auto ready = select(0, &readable, nullptr, &exceptional, &interval);
+        if (ready == 0) {
+            continue;
+        }
         if (ready == SOCKET_ERROR) {
             if (WSAGetLastError() == WSAEINTR) {
                 continue;
@@ -311,21 +334,9 @@ private:
 
 bool configure_client_socket(const NativeSocket socket) {
 #if defined(_WIN32)
-    constexpr DWORD timeout = 5000;
-    setsockopt(
-        socket,
-        SOL_SOCKET,
-        SO_RCVTIMEO,
-        reinterpret_cast<const char*>(&timeout),
-        sizeof(timeout)
-    );
-    setsockopt(
-        socket,
-        SOL_SOCKET,
-        SO_SNDTIMEO,
-        reinterpret_cast<const char*>(&timeout),
-        sizeof(timeout)
-    );
+    if (!make_nonblocking(socket)) {
+        return false;
+    }
 #else
     constexpr timeval timeout{5, 0};
     setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
@@ -350,6 +361,9 @@ bool send_all(
         std::chrono::seconds(
             static_cast<std::chrono::seconds::rep>(contents.size() / response_write_minimum_rate)
         );
+#if defined(_WIN32)
+    auto idle_deadline = std::chrono::steady_clock::now() + socket_idle_timeout;
+#endif
     while (offset < contents.size() && !stop_token.stop_requested()) {
         if (std::chrono::steady_clock::now() >= write_deadline) {
             return false;
@@ -360,10 +374,26 @@ bool send_all(
             remaining,
             static_cast<std::size_t>(std::numeric_limits<int>::max())
         ));
-        const auto written = send(socket, contents.data() + offset, chunk, 0);
-        if (written == SOCKET_ERROR || written == 0) {
+        if (std::chrono::steady_clock::now() >= idle_deadline) {
             return false;
         }
+        const auto written = send(socket, contents.data() + offset, chunk, 0);
+        if (written == SOCKET_ERROR) {
+            const auto error = socket_error();
+            if (error == WSAEINTR) {
+                continue;
+            }
+            if (error == WSAEWOULDBLOCK) {
+                if (wait_for_socket(socket, true) >= 0 || socket_error() == WSAEINTR) {
+                    continue;
+                }
+            }
+            return false;
+        }
+        if (written == 0) {
+            return false;
+        }
+        idle_deadline = std::chrono::steady_clock::now() + socket_idle_timeout;
 #else
 #if defined(MSG_NOSIGNAL)
         constexpr int flags = MSG_NOSIGNAL;
@@ -399,15 +429,34 @@ std::optional<std::string> receive_request_head(
     received.reserve(4096);
     std::array<char, 4096> buffer{};
     const auto head_deadline = std::chrono::steady_clock::now() + request_head_deadline;
+#if defined(_WIN32)
+    auto idle_deadline = std::chrono::steady_clock::now() + socket_idle_timeout;
+#endif
     while (!stop_token.stop_requested()) {
         if (std::chrono::steady_clock::now() >= head_deadline) {
             return std::nullopt;
         }
 #if defined(_WIN32)
-        const auto count = recv(socket, buffer.data(), static_cast<int>(buffer.size()), 0);
-        if (count == SOCKET_ERROR || count == 0) {
+        if (std::chrono::steady_clock::now() >= idle_deadline) {
             return std::nullopt;
         }
+        const auto count = recv(socket, buffer.data(), static_cast<int>(buffer.size()), 0);
+        if (count == SOCKET_ERROR) {
+            const auto error = socket_error();
+            if (error == WSAEINTR) {
+                continue;
+            }
+            if (error == WSAEWOULDBLOCK) {
+                if (wait_for_socket(socket) >= 0 || socket_error() == WSAEINTR) {
+                    continue;
+                }
+            }
+            return std::nullopt;
+        }
+        if (count == 0) {
+            return std::nullopt;
+        }
+        idle_deadline = std::chrono::steady_clock::now() + socket_idle_timeout;
 #else
         const auto count = recv(socket, buffer.data(), buffer.size(), 0);
         if (count < 0) {
@@ -484,6 +533,11 @@ NativeSocket create_listener(const std::uint16_t requested_port, std::uint16_t& 
         throw std::system_error(socket_error(), std::system_category(), "inspect HTTP loopback");
     }
     actual_port = ntohs(bound.sin_port);
+#if defined(_WIN32)
+    if (!make_nonblocking(listener)) {
+        throw std::system_error(socket_error(), std::system_category(), "configure HTTP listener");
+    }
+#endif
     return guard.release();
 }
 
@@ -540,7 +594,9 @@ struct LoopbackServer::Impl {
         }
         const auto socket = listener.exchange(invalid_socket);
         shutdown_socket(socket);
+#if !defined(_WIN32)
         close_socket(socket);
+#endif
         {
             std::lock_guard lock(queue_mutex);
             for (const auto& connection : queue) {
@@ -555,6 +611,10 @@ struct LoopbackServer::Impl {
         if (accepter.joinable()) {
             accepter.join();
         }
+#if defined(_WIN32)
+        // Do not close a Winsock descriptor while the accepter is selecting it.
+        close_socket(socket);
+#endif
         for (auto& worker : workers) {
             if (worker.joinable()) {
                 worker.join();
@@ -569,6 +629,15 @@ struct LoopbackServer::Impl {
             if (listening_socket == invalid_socket) {
                 return;
             }
+#if defined(_WIN32)
+            const auto ready = wait_for_socket(listening_socket);
+            if (ready <= 0 || token.stop_requested() || stopping.load()) {
+                if (ready == SOCKET_ERROR && socket_error() != WSAEINTR) {
+                    return;
+                }
+                continue;
+            }
+#endif
             const auto client = accept(listening_socket, nullptr, nullptr);
             if (client == invalid_socket) {
                 const auto error = socket_error();

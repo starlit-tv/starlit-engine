@@ -39,14 +39,16 @@ bool MemoryPieceStore::write(
         return false;
     }
     std::lock_guard lock(mutex_);
-    auto& buffer = torrent.pieces_[piece];
-    if (!buffer) {
-        buffer = std::make_shared<std::vector<char>>(piece_size);
+    auto entry = torrent.pieces_.find(piece);
+    if (entry == torrent.pieces_.end()) {
+        // Allocate before inserting so a failed allocation cannot leave a null piece.
+        entry = torrent.pieces_.emplace(piece, std::make_shared<std::vector<char>>(piece_size)).first;
         used_bytes_ += piece_size;
         ++stored_pieces_;
-    } else if (buffer->size() != piece_size) {
+    } else if (entry->second->size() != piece_size) {
         return false;
     }
+    const auto& buffer = entry->second;
     if (!data.empty()) {
         std::memcpy(buffer->data() + offset, data.data(), data.size());
     }

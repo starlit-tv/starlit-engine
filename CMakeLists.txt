@@ -168,6 +168,16 @@ if(NUVIO_ENGINE_BUILD_TESTS)
     endif()
 endif()
 
+option(NUVIO_ENGINE_BUILD_BENCHMARK_DRIVER "Build the private torrent benchmark driver" OFF)
+if(NUVIO_ENGINE_BUILD_BENCHMARK_DRIVER)
+    if(NOT NUVIO_ENGINE_ENABLE_LIBTORRENT)
+        message(FATAL_ERROR "The benchmark driver requires the real libtorrent backend")
+    endif()
+    add_executable(starlit_benchmark_driver benchmarks/driver.cpp)
+    target_link_libraries(starlit_benchmark_driver PRIVATE Nuvio::Engine)
+    target_compile_features(starlit_benchmark_driver PRIVATE cxx_std_20)
+endif()
+
 install(
     TARGETS nuvio_engine
     EXPORT NuvioEngineTargets

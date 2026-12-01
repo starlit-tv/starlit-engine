@@ -230,6 +230,22 @@ NUVIO_TEST("loopback listener rejects malformed requests before dispatch") {
     NUVIO_EXPECT_EQ(handler_calls.load(), 0);
 }
 
+NUVIO_TEST("idle loopback listener stops promptly without a client") {
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        nuvio::http::LoopbackServer server(
+            0,
+            [](const nuvio::http::HttpRequest&,
+               const nuvio::http::LoopbackServer::Writer&,
+               const std::stop_token) {},
+            1, 2
+        );
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        const auto started = std::chrono::steady_clock::now();
+        server.stop();
+        NUVIO_EXPECT_TRUE(std::chrono::steady_clock::now() - started < std::chrono::seconds(1));
+    }
+}
+
 NUVIO_TEST("loopback listener cancels an incomplete active request on stop") {
     nuvio::http::LoopbackServer server(
         0,

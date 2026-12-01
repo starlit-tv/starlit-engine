@@ -28,10 +28,10 @@ EngineRuntime::EngineRuntime(
     const std::size_t command_capacity,
     const std::size_t event_capacity
 )
-    : backend_(std::move(backend)),
-      save_path_(std::move(save_path)),
+    : save_path_(std::move(save_path)),
       command_capacity_(command_capacity),
-      event_capacity_(event_capacity) {
+      event_capacity_(event_capacity),
+      backend_(std::move(backend)) {
     stats_.struct_size = sizeof(nuvio_engine_stats);
     if (backend_) {
         backend_->set_wakeup([this] {

@@ -2070,9 +2070,13 @@ struct LibtorrentStreamBridge::Impl {
             }
             if (piece_files) {
                 std::error_code error;
-                std::filesystem::remove(lt::nuvio_piece_path(state.save_path.string(), index), error);
+                const auto removed = std::filesystem::remove(
+                    lt::nuvio_piece_path(state.save_path.string(), index), error
+                );
                 if (error) {
                     remaining.push_back(evicted);
+                } else if (removed) {
+                    ++release_generation;
                 }
                 continue;
             }
