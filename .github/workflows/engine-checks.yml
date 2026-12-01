@@ -141,6 +141,51 @@ jobs:
             build/windows-memory/results.json
             build/windows-disk/results.json
           if-no-files-found: warn
+  android-device-qualification:
+    name: Android ARM64 qualification binaries
+    if: contains(github.event.pull_request.labels.*.name, 'native-qualification')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build pinned Android TLS dependency
+        env:
+          NUVIO_ANDROID_ABI: arm64-v8a
+          NUVIO_BUILD_JOBS: "3"
+        run: |
+          ndk="$ANDROID_HOME/ndk/29.0.14206865"
+          test -f "$ndk/build/cmake/android.toolchain.cmake"
+          bash scripts/build-android-openssl.sh "$ndk" "$PWD/build/android-openssl"
+      - name: Configure ARM64 native test programs
+        run: |
+          openssl="$PWD/build/android-openssl/install/arm64-v8a"
+          cmake -S . -B build/android-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE \
+            -DOPENSSL_ROOT_DIR="$openssl" -DOPENSSL_INCLUDE_DIR="$openssl/include" \
+            -DOPENSSL_SSL_LIBRARY="$openssl/lib/libssl.a" \
+            -DOPENSSL_CRYPTO_LIBRARY="$openssl/lib/libcrypto.a" \
+            -DOPENSSL_USE_STATIC_LIBS=TRUE -DNUVIO_ENGINE_ENABLE_LIBTORRENT=ON \
+            -DNUVIO_ENGINE_BUILD_TESTS=ON -DNUVIO_ENGINE_BUILD_BENCHMARK_DRIVER=ON
+      - name: Build native tests and benchmark driver
+        run: cmake --build build/android-arm64 --target nuvio_engine_tests starlit_benchmark_driver --parallel 3
+      - name: Prepare device qualification artifact
+        run: |
+          mkdir -p build/android-qualification
+          cp build/android-arm64/tests/nuvio_engine_tests build/android-arm64/starlit_benchmark_driver build/android-qualification/
+          cd build/android-qualification
+          file nuvio_engine_tests starlit_benchmark_driver
+          sha256sum nuvio_engine_tests starlit_benchmark_driver > SHA256SUMS
+          git rev-parse HEAD > revision.txt
+      - name: Upload qualification binaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-arm64-qualification
+          path: build/android-qualification/
+          if-no-files-found: error
   jvm-wrapper:
     name: JVM wrapper unit tests
     runs-on: ubuntu-24.04

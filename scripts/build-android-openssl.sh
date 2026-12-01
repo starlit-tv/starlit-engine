@@ -116,12 +116,23 @@ fi
 
 abis=(armeabi-v7a arm64-v8a x86 x86_64)
 targets=(android-arm android-arm64 android-x86 android-x86_64)
+# Qualification builds may select one ABI without changing production AAR builds.
+selected_abi=${NUVIO_ANDROID_ABI:-}
+if [[ -n "$selected_abi" ]]; then
+    case "$selected_abi" in
+        armeabi-v7a|arm64-v8a|x86|x86_64) ;;
+        *) echo "unsupported qualification ABI: $selected_abi" >&2; exit 2 ;;
+    esac
+fi
 export ANDROID_NDK_ROOT="$ndk_root"
 export PATH="$toolchain:$PATH"
 runtime_prefix=/nuvio-engine/openssl
 
 for index in "${!abis[@]}"; do
     abi=${abis[$index]}
+    if [[ -n "$selected_abi" && "$abi" != "$selected_abi" ]]; then
+        continue
+    fi
     target=${targets[$index]}
     build_directory="$output_root/build/$abi"
     install_directory="$output_root/install/$abi"
@@ -169,4 +180,4 @@ for index in "${!abis[@]}"; do
     printf '%s\n' "$openssl_sha256" > "$marker"
 done
 
-echo "built OpenSSL ${openssl_version} for ${abis[*]}"
+echo "built OpenSSL ${openssl_version} for ${selected_abi:-${abis[*]}}"

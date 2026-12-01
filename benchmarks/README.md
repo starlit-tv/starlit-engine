@@ -40,6 +40,12 @@ case that reads beyond the nominal cache budget. The aggregate cap is split
 equally across seed connections. The report counts peers that actually sent
 data. Multiple loopback source addresses require OS support (tested by Linux CI).
 
+The `native-qualification` PR label also builds the Windows native backend,
+tests memory and disk playback, exercises the shared C ABI, and creates
+ARM64 Android test executables for manual testing on a device with API 24
+or later. The Android artifact is not an app or a release package; its
+native tests must be run separately on the target device.
+
 The output directory must not exist. Each trial validates exact byte length,
 HTTP range and content, records failures without silently discarding them,
 and writes the binary hashes and medians to `results.json`. Peak RSS is
