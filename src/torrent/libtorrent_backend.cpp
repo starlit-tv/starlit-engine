@@ -563,6 +563,10 @@ public:
         session_.set_alert_notify(std::move(wake));
     }
 
+    bool has_waiting_readers() const noexcept override {
+        return stream_bridge_->has_waiting_readers();
+    }
+
     std::chrono::milliseconds idle_wait_hint() override {
         constexpr std::chrono::milliseconds busy{25};
         constexpr std::chrono::milliseconds idle_cap{250};

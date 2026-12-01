@@ -15,6 +15,22 @@ enum class DemandKind : std::uint8_t {
     prefetch,
 };
 
+// Position and startup state belong to an individual HTTP reader, not its
+// currently requested piece. A newly opened range starts with a new cursor.
+struct ReaderCursor {
+    http::ByteRange range;
+    bool progressed = false;
+
+    void advance(http::ByteRange next) noexcept {
+        progressed |= next.start > range.start;
+        range = next;
+    }
+
+    [[nodiscard]] bool cold(bool has_data) const noexcept {
+        return !progressed && !has_data;
+    }
+};
+
 struct StreamDemand {
     std::uint64_t id;
     std::uint64_t file_offset;

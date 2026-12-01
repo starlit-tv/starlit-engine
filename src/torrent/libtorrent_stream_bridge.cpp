@@ -308,7 +308,7 @@ struct LibtorrentStreamBridge::Impl {
     struct ActiveDemand {
         std::uint64_t id = 0;
         StreamRoute route;
-        http::ByteRange range{};
+        scheduler::ReaderCursor cursor{};
         std::shared_ptr<DemandState> state;
         bool needs_data = true;
     };
@@ -792,7 +792,7 @@ struct LibtorrentStreamBridge::Impl {
                     active_demands.insert_or_assign(command.demand_id, ActiveDemand{
                         command.demand_id,
                         std::move(command.route),
-                        command.range,
+                        {command.range},
                         std::move(command.demand_state),
                         needs_data,
                     });
@@ -813,7 +813,7 @@ struct LibtorrentStreamBridge::Impl {
                 if (const auto demand = active_demands.find(command.demand_id);
                     demand != active_demands.end() && demand->second.state &&
                     !demand->second.state->cancelled.load()) {
-                    demand->second.range = command.range;
+                    demand->second.cursor.advance(command.range);
                     changed_torrents.insert(demand->second.route.torrent_id);
                     process_piece_request(command, demand->second);
                 } else if (command.waiter) {
@@ -1106,7 +1106,16 @@ struct LibtorrentStreamBridge::Impl {
         partial->second[static_cast<std::size_t>(alert.block_index)] = true;
         publish_partial(key);
         if (first_data) {
-            recompute_schedule(key.torrent_id);
+            // Only a genuinely cold reader needs its schedule widened on the
+            // first block. Continuing readers already have their full window.
+            const auto readers = piece_waiters.find(key);
+            if (readers != piece_waiters.end() && std::ranges::any_of(
+                    readers->second, [this](const auto& waiter) {
+                        const auto demand = active_demands.find(waiter->demand_id);
+                        return demand != active_demands.end() && demand->second.cursor.cold(false);
+                    })) {
+                recompute_schedule(key.torrent_id);
+            }
         }
     }
 
@@ -1164,8 +1173,9 @@ struct LibtorrentStreamBridge::Impl {
         return false;
     }
 
-    // Bulk streams set no piece deadlines, so nothing asks libtorrent for the
-    // piece data once it is complete. Read it as soon as it has been verified.
+    // Bulk streams set no deadlines, and playback deadlines can be superseded
+    // by another reader. If no read is already outstanding, request the
+    // verified piece as soon as it completes.
     void handle_piece_finished(const lt::piece_finished_alert& alert) {
         if (piece_waiters.empty()) {
             return;
@@ -1174,8 +1184,7 @@ struct LibtorrentStreamBridge::Impl {
             torrent_id(alert.handle),
             static_cast<std::uint32_t>(static_cast<int>(alert.piece_index)),
         };
-        if (!piece_waiters.contains(key) || requested_reads.contains(key) ||
-            !torrent_is_bulk(key.torrent_id)) {
+        if (!piece_waiters.contains(key) || requested_reads.contains(key)) {
             return;
         }
         try {
@@ -1208,7 +1217,7 @@ struct LibtorrentStreamBridge::Impl {
             }
             handle = demand.route.handle;
             const auto blocking_piece = static_cast<std::uint32_t>(
-                (demand.route.file_offset + demand.range.start) / demand.route.piece_size
+                (demand.route.file_offset + demand.cursor.range.start) / demand.route.piece_size
             );
             const auto partial = partial_blocks.find(PieceKey{id, blocking_piece});
             demands.push_back({
@@ -1216,12 +1225,12 @@ struct LibtorrentStreamBridge::Impl {
                 demand.route.file_offset,
                 demand.route.file_size,
                 demand.route.piece_size,
-                demand.range,
+                demand.cursor.range,
                 scheduler::DemandKind::reader,
-                partial == partial_blocks.end() ||
-                    std::ranges::none_of(partial->second, [](const bool finished) {
+                demand.cursor.cold(partial != partial_blocks.end() &&
+                    std::ranges::any_of(partial->second, [](const bool finished) {
                         return finished;
-                    }),
+                    })),
             });
         }
         const auto anchor = anchors.find(id);
@@ -1262,7 +1271,7 @@ struct LibtorrentStreamBridge::Impl {
             focused != active_demands.end()) {
             anchors.insert_or_assign(id, StreamAnchor{
                 focused->second.route,
-                focused->second.range,
+                focused->second.cursor.range,
                 false,
             });
         }
@@ -1657,12 +1666,12 @@ struct LibtorrentStreamBridge::Impl {
         });
         result.active_demands = saturating_count(demands.size());
         if (!demands.empty()) {
-            result.primary_demand_start = demands[0]->range.start;
-            result.primary_demand_end = demands[0]->range.end;
+            result.primary_demand_start = demands[0]->cursor.range.start;
+            result.primary_demand_end = demands[0]->cursor.range.end;
         }
         if (demands.size() > 1) {
-            result.secondary_demand_start = demands[1]->range.start;
-            result.secondary_demand_end = demands[1]->range.end;
+            result.secondary_demand_start = demands[1]->cursor.range.start;
+            result.secondary_demand_end = demands[1]->cursor.range.end;
         }
         if (const auto schedule = current_schedules.find(route.torrent_id);
             schedule != current_schedules.end()) {
@@ -1760,8 +1769,8 @@ struct LibtorrentStreamBridge::Impl {
                 continue;
             }
             cursor = cursor.has_value()
-                ? std::min(*cursor, demand.range.start)
-                : demand.range.start;
+                ? std::min(*cursor, demand.cursor.range.start)
+                : demand.cursor.range.start;
         }
         return cursor;
     }
@@ -1774,15 +1783,15 @@ struct LibtorrentStreamBridge::Impl {
             static_cast<void>(demand_id);
             const auto& route = demand.route;
             if (route.torrent_id != id || route.piece_size == 0 || route.file_size == 0 ||
-                demand.range.start >= route.file_size) {
+                demand.cursor.range.start >= route.file_size) {
                 continue;
             }
             const auto ahead = saturating_sum(window.playback_bytes, window.readahead_bytes);
             const auto last = std::min(
-                saturating_sum(demand.range.start, ahead),
+                saturating_sum(demand.cursor.range.start, ahead),
                 route.file_size - 1
             );
-            const auto first_piece = (route.file_offset + demand.range.start) / route.piece_size;
+            const auto first_piece = (route.file_offset + demand.cursor.range.start) / route.piece_size;
             const auto last_piece = (route.file_offset + last) / route.piece_size;
             for (auto piece = first_piece; piece <= last_piece; ++piece) {
                 result.insert(static_cast<std::uint32_t>(piece));
@@ -2316,6 +2325,10 @@ std::uint64_t LibtorrentStreamBridge::released_range_generation() const {
 
 bool LibtorrentStreamBridge::has_pending_work() {
     return impl_->has_pending_work();
+}
+
+bool LibtorrentStreamBridge::has_waiting_readers() const noexcept {
+    return !impl_->piece_waiters.empty();
 }
 
 void LibtorrentStreamBridge::poll() {

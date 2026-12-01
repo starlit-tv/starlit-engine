@@ -259,13 +259,13 @@ def trial(engine, binary, root, args):
 
 def summary(rows):
     result = {}
-    for engine in ("baseline", "candidate"):
+    for engine in dict.fromkeys(row["engine"] for row in rows):
         group = [row for row in rows if row["engine"] == engine]
         good = [row for row in group if row["ok"]]
         if not group:
             continue
         value = {"successes": len(good), "trials": len(group)}
-        for name in ("ready_ms", "peak_sampled_rss_mib", "cpu_seconds"):
+        for name in ("ready_ms", "peak_sampled_rss_mib", "cpu_seconds", "seed_bytes"):
             values = [row[name] for row in good if row[name] is not None]
             value[name] = statistics.median(values) if values else None
         for label in ("start", "seek", "warm"):
@@ -280,6 +280,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=pathlib.Path)
     parser.add_argument("--candidate", type=pathlib.Path)
+    parser.add_argument("--previous", type=pathlib.Path,
+                        help="optional previous native engine driver built with identical settings")
     parser.add_argument("--output", type=pathlib.Path, required=True, help="new directory for trials and JSON")
     parser.add_argument("--size-mib", type=int, default=64)
     parser.add_argument("--sample-mib", type=int, default=8)
@@ -288,14 +290,17 @@ def main():
     parser.add_argument("--repeat", type=int, default=3)
     args = parser.parse_args()
     binaries = {name: path.resolve(strict=True) for name, path in
-                (("baseline", args.baseline), ("candidate", args.candidate)) if path}
+                (("baseline", args.baseline), ("previous", args.previous),
+                 ("candidate", args.candidate)) if path}
     if not binaries or not 1 <= args.repeat <= 20 or not 1 <= args.sample_mib <= 64 or not 2 * args.sample_mib <= args.size_mib <= 512 or not math.isfinite(args.rate_mib) or args.rate_mib < 0:
         parser.error("invalid benchmark size, rate, repetition or missing engine")
     args.output = args.output.resolve()
     args.output.mkdir()
     rows = []
     for index in range(args.repeat):
-        names = list(binaries) if index % 2 == 0 else list(reversed(binaries))
+        names = list(binaries)
+        rotation = index % len(names)
+        names = names[rotation:] + names[:rotation]
         for name in names:
             row = trial(name, binaries[name], args.output / f"{index + 1}-{name}", args)
             rows.append(row)
