@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the trusted base revision using the existing native dependency objects.
+# Build the trusted base revision; reuse native objects only for identical dependency configuration.
 set -euo pipefail
 
 reference=${REFERENCE_SHA:?Missing comparison base commit}
@@ -7,13 +7,21 @@ reference=${REFERENCE_SHA:?Missing comparison base commit}
 candidate=$(git rev-parse HEAD)
 git fetch --no-tags --depth=1 origin "$reference"
 
-# Do not reuse patched dependency objects across build-configuration changes.
-if ! git diff --quiet "$reference" "$candidate" -- cmake CMakeLists.txt; then
-    echo "Reference comparison needs an independent native build when dependencies change" >&2
-    exit 1
-fi
-
 mkdir -p build/benchmark-reference
+
+# A dependency or build-configuration change requires a clean reference
+# build. Never compare two executables linked to the candidate's patches.
+if ! git diff --quiet "$reference" "$candidate" -- cmake CMakeLists.txt; then
+    reference_root="$(realpath build/benchmark-reference)"
+    git worktree add --detach "$reference_root/source" "$reference"
+    trap 'git worktree remove "$reference_root/source"' EXIT
+    cmake -S "$reference_root/source" -B "$reference_root/native" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release -DNUVIO_ENGINE_ENABLE_LIBTORRENT=ON \
+        -DNUVIO_ENGINE_BUILD_TESTS=ON -DNUVIO_ENGINE_BUILD_BENCHMARK_DRIVER=ON
+    cmake --build "$reference_root/native" --target starlit_benchmark_driver --parallel 3
+    cp "$reference_root/native/starlit_benchmark_driver" "$reference_root/previous"
+    exit 0
+fi
 cp build/native/starlit_benchmark_driver build/benchmark-reference/candidate
 trap 'git switch --detach "$candidate"' EXIT
 git switch --detach "$reference"

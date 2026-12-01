@@ -224,6 +224,15 @@ NUVIO_TEST("a cold reader withholds its critical window until it has data") {
     NUVIO_EXPECT_EQ(warm.deadline_order, (std::vector<std::uint32_t>{20, 21, 22}));
 }
 
+NUVIO_TEST("cold verified readers wait for a readable piece before widening") {
+    nuvio::scheduler::ReaderCursor reader{{0, mebibyte - 1}};
+    NUVIO_EXPECT_TRUE(reader.cold(false, true, true));
+    NUVIO_EXPECT_TRUE(!reader.cold(false, true, false));
+    NUVIO_EXPECT_TRUE(!reader.cold(true, false, true));
+    reader.advance({mebibyte, 2 * mebibyte - 1});
+    NUVIO_EXPECT_TRUE(!reader.cold(false, false, true));
+}
+
 NUVIO_TEST("sequential reader progress keeps the critical window after a new piece stalls") {
     nuvio::scheduler::ReaderCursor reader{{0, mebibyte - 1}};
     NUVIO_EXPECT_TRUE(reader.cold(false));

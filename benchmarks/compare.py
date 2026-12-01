@@ -105,11 +105,11 @@ def baseline_url(base, process, fixture, storage):
     return base + f"/stream?link={magnet}&index={entry.get('id', 1)}&play"
 
 
-def launch_candidate(binary, root, storage, fixture, log):
+def launch_candidate(binary, root, storage, fixture, log, mode="playback"):
     path = root / "fixture.torrent"
     path.write_bytes(fixture.torrent)
     process = subprocess.Popen(
-        [str(binary), str(path), str(root), storage, "playback"],
+        [str(binary), str(path), str(root), storage, mode],
         cwd=root, stdout=subprocess.PIPE, stderr=log, stdin=subprocess.PIPE, text=True,
     )
     lines = queue.Queue()
@@ -132,7 +132,7 @@ def candidate_url(process, lines):
     return wait_until(ready, process)
 
 
-def read_range(url, fixture, offset, count, label):
+def read_range(url, fixture, offset, count, label, launch_time=None):
     before = fixture.transfer_stats()
     end = offset + count - 1
     start = time.perf_counter()
@@ -165,12 +165,15 @@ def read_range(url, fixture, offset, count, label):
     if received != count or first is None:
         raise RuntimeError(f"{label}: incomplete payload ({received}/{count})")
     after = fixture.transfer_stats()
-    return {"label": label, "bytes": count, "first_byte_ms": (first - start) * 1000,
+    result = {"label": label, "bytes": count, "first_byte_ms": (first - start) * 1000,
             "elapsed_ms": (last - start) * 1000, "mib_per_s": count / MIB / max(last - start, 1e-6),
             "max_gap_ms": max_gap * 1000,
             "stalls_over_50_ms": stalls, "stalled_ms": stalled_seconds * 1000,
             "seed_bytes": after["seed_bytes"] - before["seed_bytes"],
             "duplicate_block_bytes": after["duplicate_block_bytes"] - before["duplicate_block_bytes"]}
+    if launch_time is not None:
+        result["launch_to_first_byte_ms"] = (first - launch_time) * 1000
+    return result
 
 
 class Resources:
@@ -255,15 +258,16 @@ def trial(engine, binary, root, args):
             seek = len(fixture.payload) - count
             for label, offset in (("start", 0), ("seek", seek), ("warm", 0)):
                 stage = label
-                rows.append(read_range(url, fixture, offset, count, label))
+                rows.append(read_range(url, fixture, offset, count, label,
+                                       start if label == "start" else None))
             if args.long_read_mib:
                 stage = "long"
                 rows.append(read_range(url, fixture, 0, args.long_read_mib * MIB, stage))
             if fixture.bytes_sent < count:
                 raise RuntimeError("no real BitTorrent peer transfer")
             return {"engine": engine, "ok": True, "ready_ms": ready_ms, "ranges": rows,
-                    "launch_to_first_byte_ms": ready_ms + rows[0]["first_byte_ms"],
-                    **fixture.transfer_stats(), **resources.finish()}
+                    "launch_to_first_byte_ms": rows[0]["launch_to_first_byte_ms"],
+                    **fixture.startup_stats(start), **fixture.transfer_stats(), **resources.finish()}
         except Exception as error:
             return {"engine": engine, "ok": False, "stage": stage, "error": str(error),
                     "ready_ms": ready_ms, "ranges": rows, "seed_bytes": fixture.bytes_sent,

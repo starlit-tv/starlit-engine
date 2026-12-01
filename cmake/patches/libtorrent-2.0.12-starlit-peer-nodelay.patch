@@ -1,0 +1,23 @@
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -105,0 +106,14 @@
++	// Keep small peer protocol messages (especially interested and the first
++	// request) from waiting behind a delayed ACK. Other transports retain
++	// their existing socket policies. Failure to tune a socket is non-fatal.
++	void nuvio_peer_no_delay(aux::socket_type& socket)
++	{
++		error_code ignore;
++		if (auto* stream = boost::get<tcp::socket>(&socket))
++			stream->set_option(tcp::no_delay(true), ignore);
++#if TORRENT_USE_SSL
++		else if (auto* tls = boost::get<ssl_stream<tcp::socket>>(&socket))
++			tls->set_option(tcp::no_delay(true), ignore);
++#endif
++	}
++
+@@ -400,0 +415 @@
++			nuvio_peer_no_delay(m_socket);
+@@ -428,0 +444,2 @@
++
++		nuvio_peer_no_delay(m_socket);

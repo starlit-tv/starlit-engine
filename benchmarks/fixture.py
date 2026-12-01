@@ -58,6 +58,8 @@ class Fixture:
         self.sent_blocks = set()
         self.serving_peers = set()
         self.failures = []
+        self.startup_times = {}
+        self.head_bytes_sent = 0
         fixture = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -74,6 +76,7 @@ class Fixture:
                     port = int(query.get("port", ["0"])[0])
                     body = b"d8:intervali60e5:peers0:e"
                     if query.get("event") != ["stopped"] and 0 < port < 65536:
+                        fixture.mark_startup("first_announce")
                         peer_port = port
                 else:
                     self.send_error(404)
@@ -135,6 +138,7 @@ class Fixture:
         handshake = read_exact(sock, 68)
         if handshake[0] != 19 or handshake[28:48] != self.info_hash:
             raise ValueError("unexpected peer handshake")
+        self.mark_startup("first_handshake")
         pieces = (len(self.payload) + self.piece_size - 1) // self.piece_size
         bitfield = bytes((0xff << (8 - min(8, pieces - i))) & 255 for i in range(0, pieces, 8))
         message(sock, 5, bitfield)
@@ -155,18 +159,41 @@ class Fixture:
             offset = piece * self.piece_size + start
             if not (0 < count <= 16384 and start + count <= self.piece_size and offset + count <= len(self.payload)):
                 raise ValueError("out-of-range block request")
+            if "first_request" not in self.startup_times:
+                self.mark_startup("first_request")
             if self.rate:
                 next_send = max(next_send, time.perf_counter()) + count / self.rate
                 if self.stopped.wait(max(0, next_send - time.perf_counter())):
                     return
-            message(sock, 7, struct.pack(">II", piece, start) + self.payload[offset:offset + count])
+            message(sock, 7, struct.pack(">II", piece, start) + self.block_payload(offset, count))
             with self.lock:
                 self.bytes_sent += count
                 block = (piece, start, count)
+                if "first_block_sent" not in self.startup_times:
+                    self.startup_times["first_block_sent"] = time.perf_counter()
                 if block in self.sent_blocks:
                     self.duplicate_block_bytes += count
+                elif (piece == 0 and start % 16384 == 0 and
+                      count == min(16384, self.piece_size - start, len(self.payload) - offset)):
+                    self.head_bytes_sent += count
+                    if self.head_bytes_sent == min(self.piece_size, len(self.payload)):
+                        self.startup_times["head_piece_sent"] = time.perf_counter()
                 self.sent_blocks.add(block)
                 self.serving_peers.add(peer)
+
+    def block_payload(self, offset, count):
+        return self.payload[offset:offset + count]
+
+    def mark_startup(self, event):
+        with self.lock:
+            self.startup_times.setdefault(event, time.perf_counter())
+
+    def startup_stats(self, launch_time):
+        with self.lock:
+            return {
+                "launch_to_" + event + "_ms": (timestamp - launch_time) * 1000
+                for event, timestamp in self.startup_times.items()
+            }
 
     def transfer_stats(self):
         with self.lock:

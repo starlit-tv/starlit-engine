@@ -9,6 +9,9 @@ import time
 TRIAL_METRICS = (
     "ready_ms", "launch_to_first_byte_ms", "peak_sampled_rss_mib",
     "cpu_seconds", "seed_bytes", "duplicate_block_bytes", "serving_peers",
+    "launch_to_first_announce_ms", "launch_to_first_handshake_ms",
+    "launch_to_first_request_ms", "launch_to_first_block_sent_ms",
+    "launch_to_head_piece_sent_ms",
 )
 RANGE_METRICS = (
     "first_byte_ms", "elapsed_ms", "mib_per_s", "max_gap_ms",

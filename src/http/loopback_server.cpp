@@ -24,6 +24,7 @@
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -333,11 +334,19 @@ private:
 };
 
 bool configure_client_socket(const NativeSocket socket) {
+    // Headers and short range bodies are separate writes. On a loopback
+    // connection there is no bandwidth benefit worth delaying a small body
+    // behind the header's ACK. Preserve the existing fallback if unsupported.
+    constexpr int low_latency = 1;
 #if defined(_WIN32)
+    static_cast<void>(setsockopt(socket, IPPROTO_TCP, TCP_NODELAY,
+        reinterpret_cast<const char*>(&low_latency), sizeof(low_latency)));
     if (!make_nonblocking(socket)) {
         return false;
     }
 #else
+    static_cast<void>(setsockopt(socket, IPPROTO_TCP, TCP_NODELAY,
+        &low_latency, sizeof(low_latency)));
     constexpr timeval timeout{5, 0};
     setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));

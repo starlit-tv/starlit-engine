@@ -71,14 +71,14 @@ std::string prepare(nuvio_engine* engine, const std::string& path, uint32_t flag
 
 int main(int argc, char** argv) {
     if (argc != 5) {
-        std::cerr << "usage: starlit_benchmark_driver TORRENT DATA_DIR memory|disk playback|download\n";
+        std::cerr << "usage: starlit_benchmark_driver TORRENT DATA_DIR memory|disk playback|verified|download\n";
         return 2;
     }
     try {
         const std::string storage(argv[3]);
         const std::string mode(argv[4]);
         if ((storage != "memory" && storage != "disk") ||
-            (mode != "playback" && mode != "download")) {
+            (mode != "playback" && mode != "verified" && mode != "download")) {
             throw std::invalid_argument("invalid benchmark mode");
         }
         const auto root = std::filesystem::path(argv[2]);
@@ -101,7 +101,8 @@ int main(int argc, char** argv) {
         nuvio_engine* raw = nullptr;
         require_ok(nuvio_engine_create(&config, &raw));
         std::unique_ptr<nuvio_engine, decltype(&nuvio_engine_destroy)> engine(raw, nuvio_engine_destroy);
-        const uint32_t flags = mode == "download" ? NUVIO_ENGINE_STREAM_FLAG_BULK : 0U;
+        const uint32_t flags = mode == "download" ? NUVIO_ENGINE_STREAM_FLAG_BULK :
+            mode == "verified" ? NUVIO_ENGINE_STREAM_FLAG_VERIFIED_ONLY : 0U;
         std::cout << "READY " << prepare(engine.get(), argv[1], flags) << std::endl;
         std::string stop;
         std::getline(std::cin, stop);

@@ -23,6 +23,8 @@ engine argument to run a single-engine qualification. Pass `--previous`
 with a native driver from a previous revision to rotate all three engines on
 the same host. The `benchmark-reference` pull request label enables this
 additional comparison in CI; the reference is the pull request base commit.
+If native dependency patches or CMake configuration differ, CI builds the
+reference in a separate clean checkout so it cannot inherit candidate patches.
 
 The `benchmark` label runs the same SHA-256-verified executables on two
 independently allocated Ubuntu 24.04 x64 runners. Native compilation and
@@ -57,7 +59,13 @@ tests memory and disk playback, exercises the shared C ABI, and creates
 ARM64 Android test executables for manual testing on a device with API 24
 or later. The Android artifact is not an app or a release package; its
 native tests must be run separately on the target device.
-The same qualification label also attempts a bounded public-swarm diagnostic
+The same qualification label checks that a seed supplying corrupt startup
+pieces cannot deliver body bytes in memory playback or verified disk
+playback. It verifies that the complete corrupt head piece was sent and the
+engine remains alive; the isolated seed has no valid replacement for that
+piece, so the HTTP reader may time out or end without a body.
+
+The qualification also attempts a bounded public-swarm diagnostic
 using the official Ubuntu server installation image. This external-network
 measurement is reported separately from deterministic performance comparisons.
 It validates selected complete pieces against the official torrent hashes;
@@ -71,8 +79,13 @@ Use `python -B -m unittest discover -s benchmarks` to check the reporting logic.
 Peak RSS is
 sampled every 50 ms; CPU excludes the peer and benchmark client processes.
 Startup is process launch to stream URL availability, not first frame.
-The report also records launch-to-first-byte latency and bytes sent by seeds
-during each range, including repeated identical block transfers. Repeated
+The report records actual elapsed launch-to-first-byte latency, including
+the interval between URL readiness and the HTTP request. Seed-side
+milestones measure the first announce, handshake, block request, block
+sent, and all distinct blocks of the head piece sent. A send milestone
+does not prove receiver-side receipt or hash verification. The report
+also records bytes sent by seeds during each range, including repeated
+identical block transfers. Repeated
 transfers include legitimate re-fetches after eviction as well as duplicate
 peer requests; this counter does not distinguish their causes. Inter-read
 gaps of at least 50 ms are also counted and summed. These are HTTP delivery

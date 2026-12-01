@@ -86,6 +86,7 @@ patched_file_states=(
     'include/libtorrent/torrent_handle.hpp:97638a77492f9c9a11e40e82eeb522dd9bab0e3a1ff6596be0594bcaa8ce8019:f8f11b2844ce59793dd1028a1402f5044d392defaa66831b6302f0c1d67fec3c'
     'src/bt_peer_connection.cpp:390a7c9a1c91babc0227a657979773662dfdea2e1f0eab03e9d07f1bc2280448:7be7682e3177ca84e749f21d9c2dd6db65f301559ba7f44aa06ae87c4d8c08c5'
     'src/enum_net.cpp:4e97a556d64a57df6176bada627526e1f8a00ef8c7ad0d86ca6d06b52a8301b7:19db38bc56229b36e6533e0aebb337fc834d7930e4c243f6d59c21acbd20f614'
+    'src/peer_connection.cpp:41d22135c8f01adb1eaf6f668b7113d09b270da0d593b2b9cb6fb866048ee7e4:3229297408b4bcdc5b8046a335ca9778a1fc5822b96a5e9c3d62a76cab722624'
     'src/piece_picker.cpp:d82140e1d9c4b3ba4a93a4ad7106c015d8a83e0f325b519acadc019cd29e7a6c:b2190079cd728014553690aed225e46e5ae66105bfebdc46cb028ad74c4246ba'
     'src/posix_disk_io.cpp:4eced31ddff500eafa0dd9796150cd123413facba1021d07056764ae2c8487ea:50542102b0d345fbc5685f6b7285611fe9685278dcfdd3c27713b478a99933c2'
     'src/posix_storage.cpp:6c139d9e1834d8e9ebedbcf21b3e15781c955d94836c8bee35f02f20a9b2ffc9:8216058c51305acde4d846783e334983223a81959f181f54a9629390c30dc62b'
@@ -96,6 +97,7 @@ patched_file_states=(
     'src/ut_metadata.cpp:aaea791fac2c0ec3caed5b2f153650ef41c7342a4e13b43f28970a87160ca48c:1661e97d9821ecb8676d930dd43db1ded330459335d9244c57f13fc3c7cffe88'
 )
 late_patched_files=(
+    src/peer_connection.cpp
     include/libtorrent/aux_/posix_storage.hpp
     include/libtorrent/posix_disk_io.hpp
     src/posix_disk_io.cpp
