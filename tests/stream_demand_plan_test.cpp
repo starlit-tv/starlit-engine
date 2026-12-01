@@ -332,3 +332,37 @@ NUVIO_TEST("no demands produce an empty plan") {
     NUVIO_EXPECT_TRUE(plan.pieces.empty());
     NUVIO_EXPECT_TRUE(plan.deadline_order.empty());
 }
+
+NUVIO_TEST("small pieces widen the urgent byte frontier without widening large pieces") {
+    const StreamWindow adaptive{3 * mebibyte, 3, 10 * mebibyte, 0, 0,
+        768 * 1024, 12};
+    auto small = demand(1, 0);
+    small.piece_size = 64 * 1024;
+    small.range = {0, small.piece_size - 1};
+    const auto plan = build_stream_demand_plan({small}, adaptive);
+    NUVIO_EXPECT_EQ(plan.deadline_order.size(), std::size_t(13));
+    NUVIO_EXPECT_EQ(priority_for(plan, 12), std::optional(PriorityClass::critical));
+    NUVIO_EXPECT_EQ(priority_for(plan, 13), std::optional(PriorityClass::playback));
+    NUVIO_EXPECT_EQ(build_stream_demand_plan({demand(1, 0)}, adaptive).deadline_order,
+        (std::vector<std::uint32_t>{0, 1, 2, 3}));
+    small.cold = true;
+    NUVIO_EXPECT_EQ(build_stream_demand_plan({small}, adaptive).deadline_order,
+        (std::vector<std::uint32_t>{0}));
+}
+
+NUVIO_TEST("cold verified tail reads do not admit speculative head pieces") {
+    auto tail = demand(1, 63);
+    tail.cold = true;
+    tail.requires_verified = true;
+    const StreamWindow windows{mebibyte, 3, 4 * mebibyte, 0, 2 * mebibyte};
+    const auto cold = build_stream_demand_plan({tail}, windows);
+    NUVIO_EXPECT_EQ(cold.deadline_order, (std::vector<std::uint32_t>{63}));
+    NUVIO_EXPECT_TRUE(!priority_for(cold, 0).has_value());
+    tail.cold = false;
+    const auto ready = build_stream_demand_plan({tail}, windows);
+    NUVIO_EXPECT_EQ(priority_for(ready, 0), std::optional(PriorityClass::playback));
+    tail.cold = true;
+    tail.requires_verified = false;
+    NUVIO_EXPECT_EQ(priority_for(build_stream_demand_plan({tail}, windows), 0),
+        std::optional(PriorityClass::playback));
+}

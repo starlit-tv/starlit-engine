@@ -139,6 +139,8 @@ def read_range(url, fixture, offset, count, label, launch_time=None):
     first = None
     last = start
     max_gap = 0
+    max_gap_offset = None
+    worst_gaps = []
     stalls = 0
     stalled_seconds = 0.0
     received = 0
@@ -154,10 +156,15 @@ def read_range(url, fixture, offset, count, label, launch_time=None):
                 first = now
             else:
                 gap = now - last
-                max_gap = max(max_gap, gap)
+                if gap > max_gap:
+                    max_gap = gap
+                    max_gap_offset = offset + received
                 if gap >= 0.050:
                     stalls += 1
                     stalled_seconds += gap
+                    worst_gaps.append({"file_offset": offset + received, "gap_ms": gap * 1000})
+                    worst_gaps.sort(key=lambda event: event["gap_ms"], reverse=True)
+                    del worst_gaps[10:]
             last = now
             if chunk != fixture.payload[offset + received:offset + received + len(chunk)]:
                 raise RuntimeError(f"{label}: corrupt payload at {received}")
@@ -168,6 +175,7 @@ def read_range(url, fixture, offset, count, label, launch_time=None):
     result = {"label": label, "bytes": count, "first_byte_ms": (first - start) * 1000,
             "elapsed_ms": (last - start) * 1000, "mib_per_s": count / MIB / max(last - start, 1e-6),
             "max_gap_ms": max_gap * 1000,
+            "max_gap_file_offset": max_gap_offset, "worst_gaps": worst_gaps,
             "stalls_over_50_ms": stalls, "stalled_ms": stalled_seconds * 1000,
             "seed_bytes": after["seed_bytes"] - before["seed_bytes"],
             "duplicate_block_bytes": after["duplicate_block_bytes"] - before["duplicate_block_bytes"]}

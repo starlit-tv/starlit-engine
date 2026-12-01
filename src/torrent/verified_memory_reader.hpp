@@ -1,0 +1,97 @@
+#ifndef NUVIO_ENGINE_VERIFIED_MEMORY_READER_HPP
+#define NUVIO_ENGINE_VERIFIED_MEMORY_READER_HPP
+
+#include "cache/verified_piece_cache.hpp"
+#include "storage/memory_piece_store.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <exception>
+#include <utility>
+#include <span>
+#include <vector>
+
+#include <libtorrent/torrent_handle.hpp>
+#include <libtorrent/torrent_info.hpp>
+#include <libtorrent/torrent_status.hpp>
+
+namespace nuvio::torrent {
+
+// At most 512 KiB total and eight pieces including the current piece.
+// Larger pieces and bulk downloads keep individual read/cursor updates.
+inline std::uint32_t memory_read_following_limit(
+    const std::uint32_t piece_size, const std::uint32_t remaining
+) {
+    constexpr std::uint32_t batch_bytes = 512 * 1024;
+    constexpr std::uint32_t max_pieces = 8;
+    if (piece_size == 0 || piece_size > 128 * 1024) {
+        return 0;
+    }
+    return std::min(remaining, std::min(max_pieces, batch_bytes / piece_size) - 1);
+}
+
+// The disk backend computed this digest over an immutable snapshot. The
+// caller must also establish possession through libtorrent. V2 and hybrid
+// torrents retain the existing native verified read path.
+inline cache::VerifiedPiece read_verified_memory_piece(
+    const std::shared_ptr<storage::MemoryPieceStore>& store,
+    const cache::PieceCacheKey& key, const lt::torrent_info& metadata
+) {
+    if (!store || !metadata.info_hashes().has_v1() ||
+        metadata.info_hashes().has_v2() ||
+        key.piece >= static_cast<std::uint32_t>(metadata.num_pieces())) {
+        return {};
+    }
+    const auto index = lt::piece_index_t(static_cast<int>(key.piece));
+    const auto expected = metadata.hash_for_piece(index);
+    auto snapshot = store->verified_piece(key.torrent_id, key.piece,
+        std::span<const char, 20>(expected.data(), 20));
+    if (!snapshot || snapshot->size() != static_cast<std::size_t>(metadata.piece_size(index))) {
+        return {};
+    }
+    const auto* bytes = snapshot->data();
+    const auto size = snapshot->size();
+    return {std::shared_ptr<const char>(std::move(snapshot), bytes), size};
+}
+
+// Query possession once, and retain only consecutive verified snapshots.
+// Return in reverse order so the HTTP reader can pop the next piece.
+inline std::vector<cache::VerifiedPiece> read_verified_memory_following(
+    const std::shared_ptr<storage::MemoryPieceStore>& store,
+    const cache::PieceCacheKey& key, const lt::torrent_info& metadata,
+    const lt::torrent_handle& handle, const std::uint32_t limit
+) {
+    std::vector<cache::VerifiedPiece> result;
+    try {
+        const auto count = static_cast<std::uint32_t>(metadata.num_pieces());
+        if (key.piece >= count || limit == 0) {
+            return result;
+        }
+        const auto status = handle.status(lt::torrent_handle::query_pieces);
+        const auto following = std::min(limit, count - key.piece - 1);
+        result.reserve(following);
+        for (std::uint32_t i = 1; i <= following; ++i) {
+            const auto piece = key.piece + i;
+            const auto index = lt::piece_index_t(static_cast<int>(piece));
+            if (!status.is_seeding &&
+                (index >= status.pieces.end_index() || !status.pieces[index])) {
+                break;
+            }
+            auto data = read_verified_memory_piece(store, {key.torrent_id, piece}, metadata);
+            if (!data) {
+                break;
+            }
+            result.push_back(std::move(data));
+        }
+    } catch (const std::exception&) {
+        // Optional batching can fail during removal or storage pressure.
+        // Fall back to the individually validated read path.
+        return {};
+    }
+    std::ranges::reverse(result);
+    return result;
+}
+
+}
+
+#endif

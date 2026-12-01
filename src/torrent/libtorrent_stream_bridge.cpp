@@ -9,6 +9,7 @@
 #include "security/random_bytes.hpp"
 #include "storage/payload_reader.hpp"
 #include "storage/range_release.hpp"
+#include "torrent/verified_memory_reader.hpp"
 
 #include <libtorrent/posix_disk_io.hpp>
 
@@ -56,6 +57,8 @@ constexpr std::chrono::seconds piece_wait_timeout{60};
 // pipeline of three following pieces for common 1 MiB torrents.
 constexpr std::uint64_t critical_window_bytes = 3 * 1024 * 1024;
 constexpr std::uint32_t critical_piece_limit = 3;
+constexpr std::uint64_t small_piece_critical_bytes = 768 * 1024;
+constexpr std::uint32_t small_piece_critical_limit = 12;
 constexpr std::uint64_t playback_window_bytes = 32 * 1024 * 1024;
 constexpr std::uint64_t minimum_readahead_bytes = 64 * 1024 * 1024;
 constexpr std::uint64_t maximum_readahead_bytes = 256 * 1024 * 1024;
@@ -68,7 +71,6 @@ constexpr std::uint64_t retention_hysteresis_bytes = 32 * 1024 * 1024;
 constexpr std::uint64_t free_space_reserve_bytes = 512 * 1024 * 1024;
 constexpr std::size_t maximum_evictions_per_check = 1024;
 constexpr std::chrono::seconds retention_check_interval{2};
-constexpr std::chrono::milliseconds memory_retention_check_interval{500};
 // A playback reader that has been served no bytes for this long (while its data
 // is available) is paused, not starved, and no longer throttles bulk downloads.
 constexpr std::chrono::seconds playback_idle_after{10};
@@ -295,6 +297,8 @@ struct LibtorrentStreamBridge::Impl {
         std::chrono::steady_clock::time_point last_block_progress =
             std::chrono::steady_clock::now();
         std::vector<bool> finished_blocks;
+        std::uint32_t following_limit = 0;
+        std::vector<cache::VerifiedPiece> following;
     };
 
     struct DemandState {
@@ -395,6 +399,8 @@ struct LibtorrentStreamBridge::Impl {
               playback_window_bytes,
               readahead_for_disk_budget(disk_capacity_bytes) - playback_window_bytes,
               metadata_tail_bytes,
+              small_piece_critical_bytes,
+              small_piece_critical_limit,
           },
           disk_capacity(disk_capacity_bytes),
           memory_store(std::move(memory_pieces)),
@@ -583,6 +589,7 @@ struct LibtorrentStreamBridge::Impl {
             return;
         }
         std::optional<storage::PayloadReader> payload;
+        std::vector<cache::VerifiedPiece> following;
         for (auto piece = first_piece;
              piece <= last_piece && !token.stop_requested() &&
                  !demand_state->cancelled.load();
@@ -609,11 +616,30 @@ struct LibtorrentStreamBridge::Impl {
                     bounded_demand_range(route, range, current_absolute - route.file_offset),
                     payload,
                     writer,
-                    token
+                    token,
+                    static_cast<std::uint32_t>(last_piece),
+                    following
                 )) {
                 return;
             }
         }
+    }
+
+    static bool write_verified_slice(
+        const cache::VerifiedPiece& verified, const PieceSlice slice,
+        const StreamRoute& route, const http::LoopbackServer::Writer& writer
+    ) {
+        if (slice.end > verified.size()) {
+            return false;
+        }
+        const auto bytes = verified.bytes().subspan(
+            static_cast<std::size_t>(slice.begin),
+            static_cast<std::size_t>(slice.end - slice.begin));
+        if (!writer(bytes)) {
+            return false;
+        }
+        add_delivered_bytes(route.counters, static_cast<std::uint64_t>(bytes.size()));
+        return true;
     }
 
     bool serve_piece(
@@ -625,9 +651,21 @@ struct LibtorrentStreamBridge::Impl {
         const http::ByteRange demand_range,
         std::optional<storage::PayloadReader>& payload,
         const http::LoopbackServer::Writer& writer,
-        const std::stop_token token
+        const std::stop_token token,
+        const std::uint32_t last_piece,
+        std::vector<cache::VerifiedPiece>& following
     ) {
+        // A bounded batch contains only contiguous, immutable verified
+        // buffers already acquired on the runtime thread.
+        if (!following.empty()) {
+            auto verified = std::move(following.back());
+            following.pop_back();
+            return write_verified_slice(verified, slice, route, writer);
+        }
         auto waiter = std::make_shared<PieceWaiter>();
+        if (memory_store && !route.bulk) {
+            waiter->following_limit = memory_read_following_limit(route.piece_size, last_piece - piece);
+        }
         waiter->demand_id = demand_id;
         waiter->verified_delivery = memory_store != nullptr || route.verified_only;
         if (!enqueue({
@@ -681,6 +719,7 @@ struct LibtorrentStreamBridge::Impl {
                 }
                 if (waiter->done) {
                     verified = waiter->data;
+                    following = std::move(waiter->following);
                 } else if (unverified_ready()) {
                     unverified_end = finished_run_end(
                         waiter->finished_blocks,
@@ -707,18 +746,8 @@ struct LibtorrentStreamBridge::Impl {
                 }
             }
             if (verified) {
-                if (slice.end > verified.size()) {
-                    return false;
-                }
-                const auto bytes = verified.bytes().subspan(
-                    static_cast<std::size_t>(cursor),
-                    static_cast<std::size_t>(slice.end - cursor)
-                );
-                if (!writer(bytes)) {
-                    return false;
-                }
-                add_delivered_bytes(route.counters, static_cast<std::uint64_t>(bytes.size()));
-                return true;
+                return write_verified_slice(verified,
+                    PieceSlice{slice.piece_start, cursor, slice.end}, route, writer);
             }
             if (!payload.has_value()) {
                 if (piece_files) {
@@ -1028,7 +1057,14 @@ struct LibtorrentStreamBridge::Impl {
         demand.needs_data = !piece_available(command.route, command.piece);
         if (!demand.needs_data) {
             if (!requested_reads.contains(key)) {
-                if (auto data = verified_memory_piece(key, *metadata)) {
+                if (auto data = read_verified_memory_piece(memory_store, key, *metadata)) {
+                    if (command.waiter->following_limit != 0) {
+                        auto ready = read_verified_memory_following(
+                            memory_store, key, *metadata, command.route.handle,
+                            command.waiter->following_limit);
+                        std::lock_guard lock(command.waiter->mutex);
+                        command.waiter->following = std::move(ready);
+                    }
                     deliver_verified_piece(key, std::move(data));
                     return;
                 }
@@ -1223,7 +1259,7 @@ struct LibtorrentStreamBridge::Impl {
         try {
             if (memory_store) {
                 if (const auto metadata = alert.handle.torrent_file()) {
-                    if (auto data = verified_memory_piece(key, *metadata)) {
+                    if (auto data = read_verified_memory_piece(memory_store, key, *metadata)) {
                         deliver_verified_piece(key, std::move(data));
                         return;
                     }
@@ -1278,6 +1314,7 @@ struct LibtorrentStreamBridge::Impl {
                             return finished;
                         }),
                     memory_store != nullptr || demand.route.verified_only),
+                memory_store != nullptr || demand.route.verified_only,
             });
         }
         const auto anchor = anchors.find(id);
@@ -1292,6 +1329,8 @@ struct LibtorrentStreamBridge::Impl {
                 anchor->second.prefetch
                     ? scheduler::DemandKind::prefetch
                     : scheduler::DemandKind::anchor,
+                false,
+                memory_store != nullptr || anchor->second.route.verified_only,
             });
         }
         std::map<std::uint32_t, int> first_blocks;
@@ -1490,29 +1529,6 @@ struct LibtorrentStreamBridge::Impl {
                 }
             );
         }
-    }
-
-    // The disk backend already computed this digest. Only use the exact
-    // immutable snapshot matching the torrent's v1 hash, after libtorrent
-    // reports possession. V2 and hybrid torrents retain the native read path.
-    cache::VerifiedPiece verified_memory_piece(
-        const PieceKey& key, const lt::torrent_info& metadata
-    ) const {
-        if (!memory_store || !metadata.info_hashes().has_v1() ||
-            metadata.info_hashes().has_v2() ||
-            key.piece >= static_cast<std::uint32_t>(metadata.num_pieces())) {
-            return {};
-        }
-        const auto index = lt::piece_index_t(static_cast<int>(key.piece));
-        const auto expected = metadata.hash_for_piece(index);
-        auto snapshot = memory_store->verified_piece(key.torrent_id, key.piece,
-            std::span<const char, 20>(expected.data(), 20));
-        if (!snapshot || snapshot->size() != static_cast<std::size_t>(metadata.piece_size(index))) {
-            return {};
-        }
-        const auto* bytes = snapshot->data();
-        const auto size = snapshot->size();
-        return {std::shared_ptr<const char>(std::move(snapshot), bytes), size};
     }
 
     void handle_read_piece(const lt::read_piece_alert& alert) {
@@ -1933,11 +1949,9 @@ struct LibtorrentStreamBridge::Impl {
         if (now < next_retention_check) {
             return;
         }
-        next_retention_check = now + (memory_store ? memory_retention_check_interval
-                                                   : retention_check_interval);
-        // A cheap global lower bound avoids inspecting every torrent while
-        // all resident payload fits. Check memory pressure more often without
-        // changing disk persistence or the protected-piece release grace.
+        next_retention_check = now + retention_check_interval;
+        // Skip scans while resident payload fits. Keep the established
+        // cadence to avoid competing with urgent streaming work.
         if (memory_store &&
             memory_store->used_bytes() <= std::max(disk_capacity, minimum_retention_budget())) {
             return;

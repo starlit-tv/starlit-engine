@@ -88,7 +88,9 @@ also records bytes sent by seeds during each range, including repeated
 identical block transfers. Repeated
 transfers include legitimate re-fetches after eviction as well as duplicate
 peer requests; this counter does not distinguish their causes. Inter-read
-gaps of at least 50 ms are also counted and summed. These are HTTP delivery
+gaps of at least 50 ms are also counted and summed. Each range records the
+file offset of its longest gap and up to ten worst gaps at or above 50 ms,
+to distinguish interruptions near seek transitions from those later in a stream. These are HTTP delivery
 gaps (including client and host scheduling), not measured player stalls.
 For runtime tuning, compare the initial range, distant seek and repeated range
 together; a faster first byte alone does not demonstrate improved delivery.
