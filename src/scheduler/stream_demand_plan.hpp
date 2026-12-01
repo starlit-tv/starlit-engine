@@ -32,6 +32,12 @@ struct ReaderCursor {
     [[nodiscard]] bool cold(bool has_data) const noexcept {
         return !progressed && !has_data;
     }
+
+    [[nodiscard]] bool cold(
+        bool has_verified_piece, bool has_partial_data, bool requires_verified
+    ) const noexcept {
+        return cold(has_verified_piece || (!requires_verified && has_partial_data));
+    }
 };
 
 struct StreamDemand {

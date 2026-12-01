@@ -1120,7 +1120,8 @@ struct LibtorrentStreamBridge::Impl {
             if (readers != piece_waiters.end() && std::ranges::any_of(
                     readers->second, [this](const auto& waiter) {
                         const auto demand = active_demands.find(waiter->demand_id);
-                        return demand != active_demands.end() && demand->second.cursor.cold(false);
+                        return demand != active_demands.end() && !memory_store &&
+                            !demand->second.route.verified_only && demand->second.cursor.cold(false);
                     })) {
                 recompute_schedule(key.torrent_id);
             }
@@ -1235,11 +1236,15 @@ struct LibtorrentStreamBridge::Impl {
                 demand.cursor.range,
                 demand.needs_data ? scheduler::DemandKind::reader
                                   : scheduler::DemandKind::ready_reader,
-                demand.cursor.cold(!demand.needs_data ||
-                    (partial != partial_blocks.end() &&
+                // A verified reader is still cold until the whole first
+                // piece is readable; do not promote competing lookahead
+                // pieces just because its first unverified block arrived.
+                demand.cursor.cold(!demand.needs_data,
+                    partial != partial_blocks.end() &&
                         std::ranges::any_of(partial->second, [](const bool finished) {
                             return finished;
-                        }))),
+                        }),
+                    memory_store != nullptr || demand.route.verified_only),
             });
         }
         const auto anchor = anchors.find(id);
