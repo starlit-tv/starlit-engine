@@ -60,6 +60,7 @@ public:
     void set_wakeup(std::function<void()> wake);
     void poll();
     [[nodiscard]] bool has_pending_work();
+    [[nodiscard]] bool has_waiting_readers() const noexcept;
     // Incremented whenever evicted piece ranges were released from payload files.
     [[nodiscard]] std::uint64_t released_range_generation() const;
     [[nodiscard]] std::vector<StoppedStream> pop_expired_streams();

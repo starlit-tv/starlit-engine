@@ -47,6 +47,8 @@ For JVM wrapper unit tests, run the Gradle wrapper in `platform/jvm`. Platform p
 
 ## Benchmarks
 
+HTTP readers waiting for piece data receive prompt alert processing; idle and background alerts retain batching. Sequential reads keep the playback scheduling window after the reader advances. Verified-only and memory-storage integrity policies are unchanged.
+
 See [the reproducible engine comparison](benchmarks/README.md) for private-torrent range delivery, throughput, memory, and CPU measurement. A `benchmark`-labeled pull request runs the comparison against a hash-pinned bundled desktop TorrServer binary on the Linux native test runner.
 
 ## License

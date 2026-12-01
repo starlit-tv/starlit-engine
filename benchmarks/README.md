@@ -19,7 +19,10 @@ python -B benchmarks/compare.py --baseline /path/to/TorrServer --candidate build
 
 On Windows use the appropriate executable paths. Process RSS and CPU measurements use `/proc` on Linux or the optional
 `psutil` package on other platforms. Omit either
-engine argument to run a single-engine qualification.
+engine argument to run a single-engine qualification. Pass `--previous`
+with a native driver from a previous revision to rotate all three engines on
+the same host. The `benchmark-reference` pull request label enables this
+additional comparison in CI; the reference is the pull request base commit.
 
 The defaults are three fresh processes per engine, 64 MiB payload,
 256 KiB pieces, 8 MiB start/seek/warm ranges and a 16 MiB/s peer cap.
@@ -36,6 +39,9 @@ HTTP range and content, records failures without silently discarding them,
 and writes the binary hashes and medians to `results.json`. Peak RSS is
 sampled every 50 ms; CPU excludes the peer and benchmark client processes.
 Startup is process launch to stream URL availability, not first frame.
+For runtime tuning, compare the initial range, distant seek and repeated range
+together; a faster first byte alone does not demonstrate improved delivery.
+Keep cache sizes, integrity checks and peer limits identical between revisions.
 Seek is a distant range, not necessarily a cache miss because engines
 may prefetch. Warm is a repeated start range. This benchmark does not
 measure decoder performance, public-swarm startup, packet loss, multi-peer

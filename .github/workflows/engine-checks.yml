@@ -27,6 +27,11 @@ jobs:
         run: cmake --build build/native --parallel 3
       - name: Test
         run: ctest --test-dir build/native --output-on-failure
+      - name: Build previous engine for same-host comparison
+        if: contains(github.event.pull_request.labels.*.name, 'benchmark-reference')
+        env:
+          REFERENCE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/build-benchmark-reference.sh
       - name: Compare bundled desktop TorrServer
         if: contains(github.event.pull_request.labels.*.name, 'benchmark')
         timeout-minutes: 8
@@ -36,11 +41,20 @@ jobs:
             --output build/native/TorrServer
           echo 'bf7ebb12dad1b6d052367d22c028321491937c05bf4321f31e1da507ddb744cc  build/native/TorrServer' | sha256sum --check
           chmod +x build/native/TorrServer
-          python -B benchmarks/compare.py --baseline build/native/TorrServer --candidate build/native/starlit_benchmark_driver --output build/benchmark-results
+          reference=()
+          if [[ -x build/benchmark-reference/previous ]]; then
+            reference=(--previous build/benchmark-reference/previous)
+          fi
+          python -B benchmarks/compare.py --baseline build/native/TorrServer --candidate build/native/starlit_benchmark_driver "${reference[@]}" --output build/benchmark-results
       - name: Compare disk-cache profiles
         if: contains(github.event.pull_request.labels.*.name, 'benchmark')
         timeout-minutes: 8
-        run: python -B benchmarks/compare.py --baseline build/native/TorrServer --candidate build/native/starlit_benchmark_driver --storage disk --output build/benchmark-disk
+        run: |
+          reference=()
+          if [[ -x build/benchmark-reference/previous ]]; then
+            reference=(--previous build/benchmark-reference/previous)
+          fi
+          python -B benchmarks/compare.py --baseline build/native/TorrServer --candidate build/native/starlit_benchmark_driver "${reference[@]}" --storage disk --output build/benchmark-disk
       - name: Upload benchmark measurements
         if: always() && contains(github.event.pull_request.labels.*.name, 'benchmark')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

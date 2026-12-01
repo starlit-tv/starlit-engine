@@ -224,6 +224,29 @@ NUVIO_TEST("a cold reader withholds its critical window until it has data") {
     NUVIO_EXPECT_EQ(warm.deadline_order, (std::vector<std::uint32_t>{20, 21, 22}));
 }
 
+NUVIO_TEST("sequential reader progress keeps the critical window after a new piece stalls") {
+    nuvio::scheduler::ReaderCursor reader{{0, mebibyte - 1}};
+    NUVIO_EXPECT_TRUE(reader.cold(false));
+    NUVIO_EXPECT_TRUE(!reader.cold(true));
+    reader.advance({0, mebibyte - 1});
+    NUVIO_EXPECT_TRUE(reader.cold(false));
+
+    reader.advance({mebibyte, 2 * mebibyte - 1});
+    NUVIO_EXPECT_TRUE(!reader.cold(false));
+    auto continuing = demand(1, 1);
+    continuing.cold = reader.cold(false);
+    const auto plan = build_stream_demand_plan({continuing}, window);
+    NUVIO_EXPECT_EQ(plan.deadline_order, (std::vector<std::uint32_t>{1, 2, 3}));
+    NUVIO_EXPECT_EQ(reader.range.start, mebibyte);
+
+    // A distinct HTTP seek must still focus its first missing piece.
+    const nuvio::scheduler::ReaderCursor seek{{20 * mebibyte, 21 * mebibyte - 1}};
+    auto seeking = demand(2, 20);
+    seeking.cold = seek.cold(false);
+    NUVIO_EXPECT_EQ(build_stream_demand_plan({seeking}, window).deadline_order,
+        (std::vector<std::uint32_t>{20}));
+}
+
 NUVIO_TEST("reading the index tail keeps the file head downloading") {
     const auto plan = build_stream_demand_plan(
         {demand(1, 62)},
