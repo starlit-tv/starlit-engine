@@ -281,6 +281,31 @@ NUVIO_TEST("only readers keep blocking pieces beside the focused demand") {
     NUVIO_EXPECT_TRUE(!priority_for(plan, 5).has_value());
 }
 
+NUVIO_TEST("ready readers advance the window without becoming blockers") {
+    auto ready = demand(4, 30);
+    ready.kind = DemandKind::ready_reader;
+    const auto plan = build_stream_demand_plan({ready}, window);
+    NUVIO_EXPECT_EQ(plan.focused_demand_id, std::uint64_t(4));
+    NUVIO_EXPECT_EQ(plan.deadline_order, (std::vector<std::uint32_t>{30, 31, 32}));
+    NUVIO_EXPECT_EQ(priority_for(plan, 30), std::optional(PriorityClass::critical));
+    NUVIO_EXPECT_TRUE(!priority_for(plan, 0).has_value());
+    ready.range = demand(4, 31).range;
+    const auto advanced = build_stream_demand_plan({ready}, window);
+    NUVIO_EXPECT_EQ(advanced.deadline_order, (std::vector<std::uint32_t>{31, 32, 33}));
+    NUVIO_EXPECT_TRUE(!priority_for(advanced, 30).has_value());
+}
+
+NUVIO_TEST("a ready reader cannot displace an older blocked reader") {
+    auto ready = demand(4, 30);
+    ready.kind = DemandKind::ready_reader;
+    const auto blocked = demand(2, 10);
+    const auto plan = build_stream_demand_plan({ready, blocked}, window);
+    NUVIO_EXPECT_EQ(plan.focused_demand_id, std::uint64_t(2));
+    NUVIO_EXPECT_EQ(plan.deadline_order, (std::vector<std::uint32_t>{10, 11, 12}));
+    NUVIO_EXPECT_EQ(priority_for(plan, 10), std::optional(PriorityClass::blocking));
+    NUVIO_EXPECT_TRUE(!priority_for(plan, 30).has_value());
+}
+
 NUVIO_TEST("deadline retirement preserves overlapping pieces across a seek") {
     using nuvio::scheduler::retired_piece_deadlines;
     const std::vector<std::uint32_t> previous{10, 11, 12, 13};

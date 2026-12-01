@@ -11,6 +11,9 @@ namespace nuvio::scheduler {
 
 enum class DemandKind : std::uint8_t {
     reader,
+    // A live reader serving ready data still owns a moving read-ahead cursor,
+    // but must not displace a reader that is actually blocked.
+    ready_reader,
     anchor,
     prefetch,
 };

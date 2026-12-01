@@ -133,6 +133,7 @@ def candidate_url(process, lines):
 
 
 def read_range(url, fixture, offset, count, label):
+    before = fixture.transfer_stats()
     end = offset + count - 1
     start = time.perf_counter()
     first = None
@@ -157,9 +158,12 @@ def read_range(url, fixture, offset, count, label):
             received += len(chunk)
     if received != count or first is None:
         raise RuntimeError(f"{label}: incomplete payload ({received}/{count})")
+    after = fixture.transfer_stats()
     return {"label": label, "bytes": count, "first_byte_ms": (first - start) * 1000,
             "elapsed_ms": (last - start) * 1000, "mib_per_s": count / MIB / max(last - start, 1e-6),
-            "max_gap_ms": max_gap * 1000}
+            "max_gap_ms": max_gap * 1000,
+            "seed_bytes": after["seed_bytes"] - before["seed_bytes"],
+            "duplicate_block_bytes": after["duplicate_block_bytes"] - before["duplicate_block_bytes"]}
 
 
 class Resources:
@@ -251,8 +255,8 @@ def trial(engine, binary, root, args):
             if fixture.bytes_sent < count:
                 raise RuntimeError("no real BitTorrent peer transfer")
             return {"engine": engine, "ok": True, "ready_ms": ready_ms, "ranges": rows,
-                    "seed_bytes": fixture.bytes_sent, "serving_peers": len(fixture.serving_peers),
-                    **resources.finish()}
+                    "launch_to_first_byte_ms": ready_ms + rows[0]["first_byte_ms"],
+                    **fixture.transfer_stats(), **resources.finish()}
         except Exception as error:
             return {"engine": engine, "ok": False, "stage": stage, "error": str(error),
                     "ready_ms": ready_ms, "ranges": rows, "seed_bytes": fixture.bytes_sent,
@@ -272,13 +276,15 @@ def summary(rows):
         if not group:
             continue
         value = {"successes": len(good), "trials": len(group)}
-        for name in ("ready_ms", "peak_sampled_rss_mib", "cpu_seconds", "seed_bytes", "serving_peers"):
+        for name in ("ready_ms", "launch_to_first_byte_ms", "peak_sampled_rss_mib", "cpu_seconds",
+                     "seed_bytes", "duplicate_block_bytes", "serving_peers"):
             values = [row[name] for row in good if row[name] is not None]
             value[name] = statistics.median(values) if values else None
         for label in dict.fromkeys(item["label"] for row in good for item in row["ranges"]):
             ranges = [item for row in good for item in row["ranges"] if item["label"] == label]
             value[label] = {name: statistics.median(item[name] for item in ranges) if ranges else None
-                            for name in ("first_byte_ms", "elapsed_ms", "mib_per_s", "max_gap_ms")}
+                            for name in ("first_byte_ms", "elapsed_ms", "mib_per_s", "max_gap_ms",
+                                         "seed_bytes", "duplicate_block_bytes")}
         result[engine] = value
     return result
 
