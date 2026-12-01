@@ -44,7 +44,9 @@ ordering of three engines. With `benchmark-reference`, a four-engine
 Williams design balances each engine's position and preceding engine
 across eight fresh trials per engine per runner and profile. This yields
 320 trials over five profiles: memory, disk, small 64 KiB pieces, large-torrent sequential,
-and a constrained 4 MiB/s link with 4 MiB pieces. Compare engines within the same runner before
+and a constrained 4 MiB/s link with 4 MiB pieces. Two additional slow-link diagnostics use `--peer-mode cancel-aware` to process incoming cancellation messages concurrently with sends. The original FIFO peer remains the default; it records cancellation but serves queued blocks before reading subsequent messages. The second diagnostic also passes `--torrserver-verified` to disable TorrServer's responsive reader. Both options are reported in JSON, including pending bytes cancelled before transmission. With `benchmark-reference`, these diagnostics add 64 trials (384 total). Interpret them separately from the original five profiles.
+
+Compare engines within the same runner before
 comparing results across runners. The report includes CPU model, available
 CPU count, kernel, load averages, individual trial order, median, minimum,
 maximum and median absolute deviation. These characterize variation but do

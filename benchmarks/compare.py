@@ -57,23 +57,23 @@ def wait_until(fn, process, timeout=30):
     raise RuntimeError(f"engine readiness timed out: {last_error}")
 
 
-def baseline_settings(storage, root):
+def baseline_settings(storage, root, verified=False):
     disk = storage == "disk"
     return {"BitTorr": {
         "CacheSize": 256 * MIB, "UseDisk": disk, "StoreSettingsInJson": True,
         "TorrentsSavePath": str(root / "cache") if disk else "",
         "RemoveCacheOnDrop": True, "PreloadCache": 25 if disk else 50,
         "ConnectionsLimit": 100, "RetrackersMode": 0, "TorrentDisconnectTimeout": 120,
-        "ReaderReadAHead": 95, "ResponsiveMode": True, "ShowFSActiveTorr": True,
+        "ReaderReadAHead": 95, "ResponsiveMode": not verified, "ShowFSActiveTorr": True,
         "DisableUpload": True, "DisableDHT": True, "DisableUPNP": True,
         "DisablePEX": True, "EnableLPD": False, "EnableDLNA": False,
     }}
 
 
-def launch_baseline(binary, root, storage, fixture, log):
+def launch_baseline(binary, root, storage, fixture, log, verified=False):
     port = free_port()
     peer = free_port()
-    (root / "settings.json").write_text(json.dumps(baseline_settings(storage, root)), encoding="utf-8")
+    (root / "settings.json").write_text(json.dumps(baseline_settings(storage, root, verified)), encoding="utf-8")
     (root / "cache").mkdir()
     return subprocess.Popen(
         [str(binary), "--port", str(port), "--ip", "127.0.0.1",
@@ -82,14 +82,15 @@ def launch_baseline(binary, root, storage, fixture, log):
     ), f"http://127.0.0.1:{port}"
 
 
-def baseline_url(base, process, fixture, storage):
+def baseline_url(base, process, fixture, storage, verified=False):
     def health():
         with request(base + "/echo", timeout=1) as response:
             return response.status == 200
     wait_until(health, process)
     active = post(base + "/settings", {"action": "get"})
-    if active.get("CacheSize") != 256 * MIB or active.get("UseDisk") != (storage == "disk"):
-        raise RuntimeError("baseline rejected the required cache profile")
+    if (active.get("CacheSize") != 256 * MIB or active.get("UseDisk") != (storage == "disk")
+            or active.get("ResponsiveMode") != (not verified)):
+        raise RuntimeError("baseline rejected the required cache or verification profile")
     result = post(base + "/torrents", {"action": "add", "link": fixture.url, "save_to_db": False})
     torrent_hash = result["hash"]
     if torrent_hash.lower() != fixture.info_hash.hex():
@@ -180,7 +181,8 @@ def read_range(url, fixture, offset, count, label, launch_time=None):
             "seed_bytes": after["seed_bytes"] - before["seed_bytes"],
             "duplicate_block_bytes": after["duplicate_block_bytes"] - before["duplicate_block_bytes"],
             "cancel_messages": after["cancel_messages"] - before["cancel_messages"],
-            "cancelled_bytes": after["cancelled_bytes"] - before["cancelled_bytes"]}
+            "cancelled_bytes": after["cancelled_bytes"] - before["cancelled_bytes"],
+            "cancelled_pending_bytes": after["cancelled_pending_bytes"] - before["cancelled_pending_bytes"]}
     if launch_time is not None:
         result["launch_to_first_byte_ms"] = (first - launch_time) * 1000
     return result
@@ -247,7 +249,7 @@ def stop_process(process):
 
 def trial(engine, binary, root, args):
     root.mkdir()
-    with Fixture(args.size_mib, args.rate_mib, args.piece_kib, args.peer_count) as fixture, \
+    with Fixture(args.size_mib, args.rate_mib, args.piece_kib, args.peer_count, args.peer_mode) as fixture, \
             (root / "engine.log").open("w") as log:
         process = None
         resources = None
@@ -257,12 +259,12 @@ def trial(engine, binary, root, args):
         try:
             start = time.perf_counter()
             if engine == "baseline":
-                process, locator = launch_baseline(binary, root, args.storage, fixture, log)
+                process, locator = launch_baseline(binary, root, args.storage, fixture, log, args.torrserver_verified)
             else:
                 process, locator = launch_candidate(binary, root, args.storage, fixture, log)
             resources = Resources(process.pid)
             stage = "prepare"
-            url = baseline_url(locator, process, fixture, args.storage) if engine == "baseline" else candidate_url(process, locator)
+            url = baseline_url(locator, process, fixture, args.storage, args.torrserver_verified) if engine == "baseline" else candidate_url(process, locator)
             ready_ms = (time.perf_counter() - start) * 1000
             count = args.sample_mib * MIB
             seek = len(fixture.payload) - count
@@ -306,9 +308,14 @@ def main():
     parser.add_argument("--long-read-mib", type=int, default=0,
                         help="additional sequential read, optionally larger than cache capacity")
     parser.add_argument("--storage", choices=("memory", "disk"), default="memory")
+    parser.add_argument("--peer-mode", choices=("fifo", "cancel-aware"), default="fifo")
+    parser.add_argument("--torrserver-verified", action="store_true",
+                        help="disable TorrServer responsive (unverified) delivery; memory profiles only")
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--order-offset", type=int, default=0, help="offset into balanced engine order permutations")
     args = parser.parse_args()
+    if args.torrserver_verified and args.storage != "memory":
+        parser.error("verified TorrServer comparison requires memory mode")
     binaries = {name: path.resolve(strict=True) for name, path in
                 (("baseline", args.baseline), ("upstream", args.upstream),
                  ("previous", args.previous), ("candidate", args.candidate)) if path}
@@ -330,7 +337,8 @@ def main():
     report = {"configuration": {"size_mib": args.size_mib, "sample_mib": args.sample_mib,
               "rate_mib": args.rate_mib, "storage": args.storage, "repeat": args.repeat,
               "peer_count": args.peer_count, "piece_kib": args.piece_kib,
-              "long_read_mib": args.long_read_mib, "order_offset": args.order_offset},
+              "long_read_mib": args.long_read_mib, "order_offset": args.order_offset,
+              "peer_mode": args.peer_mode, "torrserver_verified": args.torrserver_verified},
               "host": host, "host_end": host_metadata(),
               "binary_sha256": {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in binaries.items()},
               "summary": summarize(rows), "distribution": summarize_distribution(rows), "trials": rows}

@@ -7,6 +7,8 @@ import threading
 import time
 import urllib.parse
 
+from peer_queue import PeerRequestQueue
+
 MIB = 1024 * 1024
 
 
@@ -35,7 +37,10 @@ def message(sock, kind, body=b""):
 
 
 class Fixture:
-    def __init__(self, size_mib, rate_mib, piece_kib=256, peer_count=1):
+    def __init__(self, size_mib, rate_mib, piece_kib=256, peer_count=1, peer_mode="fifo"):
+        if peer_mode not in ("fifo", "cancel-aware"):
+            raise ValueError("unknown peer mode")
+        self.peer_mode = peer_mode
         # Distinct SHA-1 hashes for each piece; no identical zero-filled pieces.
         size = size_mib * MIB
         self.payload = hashlib.shake_256(b"starlit-engine-benchmark-v1").digest(size)
@@ -57,6 +62,7 @@ class Fixture:
         self.duplicate_block_bytes = 0
         self.cancel_messages = 0
         self.cancelled_bytes = 0
+        self.cancelled_pending_bytes = 0
         self.sent_blocks = set()
         self.serving_peers = set()
         self.failures = []
@@ -145,7 +151,16 @@ class Fixture:
         bitfield = bytes((0xff << (8 - min(8, pieces - i))) & 255 for i in range(0, pieces, 8))
         message(sock, 5, bitfield)
         message(sock, 1)
-        next_send = time.perf_counter()
+        if self.peer_mode == "cancel-aware":
+            self._exchange_queued(sock, peer)
+        else:
+            next_send = time.perf_counter()
+            for block in self._requests(sock):
+                next_send = self._send_block(sock, peer, block, next_send, self.stopped)
+                if next_send is None:
+                    return
+
+    def _requests(self, sock, pending=None):
         while not self.stopped.is_set():
             length = struct.unpack(">I", read_exact(sock, 4))[0]
             if length == 0:
@@ -156,10 +171,12 @@ class Fixture:
             if request[0] == 8:
                 if len(request) != 13:
                     raise ValueError("invalid cancel message")
-                _, _, count = struct.unpack(">III", request[1:])
+                block = struct.unpack(">III", request[1:])
+                removed = pending.cancel(block) if pending is not None else 0
                 with self.lock:
                     self.cancel_messages += 1
-                    self.cancelled_bytes += count
+                    self.cancelled_bytes += block[2]
+                    self.cancelled_pending_bytes += removed * block[2]
                 continue
             if request[0] != 6:
                 continue
@@ -171,25 +188,67 @@ class Fixture:
                 raise ValueError("out-of-range block request")
             if "first_request" not in self.startup_times:
                 self.mark_startup("first_request")
-            if self.rate:
-                next_send = max(next_send, time.perf_counter()) + count / self.rate
-                if self.stopped.wait(max(0, next_send - time.perf_counter())):
-                    return
-            message(sock, 7, struct.pack(">II", piece, start) + self.block_payload(offset, count))
-            with self.lock:
-                self.bytes_sent += count
-                block = (piece, start, count)
-                if "first_block_sent" not in self.startup_times:
-                    self.startup_times["first_block_sent"] = time.perf_counter()
-                if block in self.sent_blocks:
-                    self.duplicate_block_bytes += count
-                elif (piece == 0 and start % 16384 == 0 and
-                      count == min(16384, self.piece_size - start, len(self.payload) - offset)):
-                    self.head_bytes_sent += count
-                    if self.head_bytes_sent == min(self.piece_size, len(self.payload)):
-                        self.startup_times["head_piece_sent"] = time.perf_counter()
-                self.sent_blocks.add(block)
-                self.serving_peers.add(peer)
+            yield (piece, start, count)
+
+    def _exchange_queued(self, sock, peer):
+        pending = PeerRequestQueue()
+        errors = []
+
+        def send_pending():
+            next_send = time.perf_counter()
+            try:
+                while (block := pending.get()) is not None:
+                    next_send = self._send_block(sock, peer, block, next_send, pending.closed)
+                    if next_send is None:
+                        return
+            except (OSError, EOFError, ValueError) as error:
+                errors.append(error)
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+        sender = threading.Thread(target=send_pending, daemon=True)
+        sender.start()
+        try:
+            for block in self._requests(sock, pending):
+                if not pending.put(block):
+                    break
+        finally:
+            pending.close()
+            # Interrupt a blocked socket write before joining the sender.
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            sender.join(timeout=2)
+        if errors and not self.stopped.is_set():
+            raise errors[0]
+
+    def _send_block(self, sock, peer, block, next_send, stop):
+        piece, start, count = block
+        offset = piece * self.piece_size + start
+        if self.rate:
+            next_send = max(next_send, time.perf_counter()) + count / self.rate
+            if stop.wait(max(0, next_send - time.perf_counter())):
+                return None
+        if stop.is_set() or self.stopped.is_set():
+            return None
+        message(sock, 7, struct.pack(">II", piece, start) + self.block_payload(offset, count))
+        with self.lock:
+            self.bytes_sent += count
+            if "first_block_sent" not in self.startup_times:
+                self.startup_times["first_block_sent"] = time.perf_counter()
+            if block in self.sent_blocks:
+                self.duplicate_block_bytes += count
+            elif (piece == 0 and start % 16384 == 0 and
+                  count == min(16384, self.piece_size - start, len(self.payload) - offset)):
+                self.head_bytes_sent += count
+                if self.head_bytes_sent == min(self.piece_size, len(self.payload)):
+                    self.startup_times["head_piece_sent"] = time.perf_counter()
+            self.sent_blocks.add(block)
+            self.serving_peers.add(peer)
+        return next_send
 
     def block_payload(self, offset, count):
         return self.payload[offset:offset + count]
@@ -212,6 +271,7 @@ class Fixture:
                 "duplicate_block_bytes": self.duplicate_block_bytes,
                 "cancel_messages": self.cancel_messages,
                 "cancelled_bytes": self.cancelled_bytes,
+                "cancelled_pending_bytes": self.cancelled_pending_bytes,
                 "serving_peers": len(self.serving_peers),
             }
 
