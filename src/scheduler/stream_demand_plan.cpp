@@ -43,8 +43,17 @@ StreamDemandPlan build_stream_demand_plan(
         return result;
     }
 
-    std::ranges::sort(demands, [](const StreamDemand& left, const StreamDemand& right) {
-        return left.id < right.id;
+    const auto focus_rank = [](const StreamDemand& demand) {
+        switch (demand.kind) {
+        case DemandKind::reader: return 2;
+        case DemandKind::ready_reader: return 1;
+        default: return 0;
+        }
+    };
+    std::ranges::sort(demands, [&](const StreamDemand& left, const StreamDemand& right) {
+        const auto left_rank = focus_rank(left);
+        const auto right_rank = focus_rank(right);
+        return left_rank == right_rank ? left.id < right.id : left_rank < right_rank;
     });
 
     const auto& focused = demands.back();

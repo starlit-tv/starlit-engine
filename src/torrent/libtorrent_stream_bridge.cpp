@@ -39,6 +39,7 @@
 #include <libtorrent/alert_types.hpp>
 #include <libtorrent/download_priority.hpp>
 #include <libtorrent/hex.hpp>
+#include <libtorrent/torrent_flags.hpp>
 #include <libtorrent/torrent_handle.hpp>
 #include <libtorrent/torrent_info.hpp>
 
@@ -51,7 +52,9 @@ constexpr std::chrono::seconds piece_wait_timeout{60};
 // Keep only a small contiguous frontier at libtorrent's maximum priority.
 // A broad set of top-priority pieces competes with the blocking piece in the
 // peer picker, which can create long gaps even on a fast connection.
-constexpr std::uint64_t critical_window_bytes = 768 * 1024;
+// Keep the piece count bounded even for small pieces, but allow a useful
+// pipeline of three following pieces for common 1 MiB torrents.
+constexpr std::uint64_t critical_window_bytes = 3 * 1024 * 1024;
 constexpr std::uint32_t critical_piece_limit = 3;
 constexpr std::uint64_t playback_window_bytes = 32 * 1024 * 1024;
 constexpr std::uint64_t minimum_readahead_bytes = 64 * 1024 * 1024;
@@ -1216,7 +1219,7 @@ struct LibtorrentStreamBridge::Impl {
         std::optional<lt::torrent_handle> handle;
         std::vector<scheduler::StreamDemand> demands;
         for (const auto& [demand_id, demand] : active_demands) {
-            if (demand.route.torrent_id != id || !demand.needs_data) {
+            if (demand.route.torrent_id != id) {
                 continue;
             }
             handle = demand.route.handle;
@@ -1230,11 +1233,13 @@ struct LibtorrentStreamBridge::Impl {
                 demand.route.file_size,
                 demand.route.piece_size,
                 demand.cursor.range,
-                scheduler::DemandKind::reader,
-                demand.cursor.cold(partial != partial_blocks.end() &&
-                    std::ranges::any_of(partial->second, [](const bool finished) {
-                        return finished;
-                    })),
+                demand.needs_data ? scheduler::DemandKind::reader
+                                  : scheduler::DemandKind::ready_reader,
+                demand.cursor.cold(!demand.needs_data ||
+                    (partial != partial_blocks.end() &&
+                        std::ranges::any_of(partial->second, [](const bool finished) {
+                            return finished;
+                        }))),
             });
         }
         const auto anchor = anchors.find(id);
@@ -1321,6 +1326,10 @@ struct LibtorrentStreamBridge::Impl {
 
         try {
             if (previous == current_schedules.end()) {
+                // The selected file's bounded playback window is already the
+                // admission policy. Fill it in physical order instead of
+                // scattering requests over the entire speculative window.
+                handle->set_flags(lt::torrent_flags::sequential_download);
                 const auto metadata = handle->torrent_file();
                 if (metadata) {
                     std::vector<lt::download_priority_t> priorities(
@@ -1337,25 +1346,15 @@ struct LibtorrentStreamBridge::Impl {
             } else {
                 std::vector<std::pair<lt::piece_index_t, lt::download_priority_t>> updates;
                 updates.reserve(previous->second.priorities.size() + combined.size());
-                std::unordered_set<std::uint32_t> partial;
-                if (memory_store && std::ranges::any_of(
-                        previous->second.priorities,
-                        [&combined](const auto& entry) { return !combined.contains(entry.first); }
-                    )) {
-                    std::vector<lt::partial_piece_info> queue;
-                    handle->get_download_queue(queue);
-                    for (const auto& entry : queue) {
-                        partial.insert(static_cast<std::uint32_t>(
-                            static_cast<int>(entry.piece_index)
-                        ));
-                    }
-                }
                 for (const auto& [piece, priority] : previous->second.priorities) {
                     static_cast<void>(priority);
                     if (!combined.contains(piece)) {
                         updates.emplace_back(
                             lt::piece_index_t(static_cast<int>(piece)),
-                            partial.contains(piece) ? lt::low_priority : lt::dont_download
+                            // Keep any already-written blocks reusable, but
+                            // stop selecting abandoned ranges after a seek.
+                            // Retention protects outstanding writes and hashes.
+                            lt::dont_download
                         );
                     }
                 }
@@ -1426,6 +1425,10 @@ struct LibtorrentStreamBridge::Impl {
         }
 
         if (combined.empty()) {
+            try {
+                handle->unset_flags(lt::torrent_flags::sequential_download);
+            } catch (...) {
+            }
             current_schedules.erase(id);
         } else {
             const auto revision = previous == current_schedules.end()

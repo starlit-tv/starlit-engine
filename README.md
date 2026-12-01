@@ -47,7 +47,7 @@ For JVM wrapper unit tests, run the Gradle wrapper in `platform/jvm`. Platform p
 
 ## Benchmarks
 
-HTTP readers waiting for piece data receive prompt alert processing; idle and background alerts retain batching. Sequential reads keep a bounded urgent frontier after the reader advances, while speculative metadata-tail requests stay below its priority. Verified read completion is independent of deadline retirement. Verified-only and memory-storage integrity policies are unchanged.
+HTTP readers waiting for piece data receive prompt alert processing; idle and background alerts retain batching. Sequential reads keep a bounded urgent frontier after the reader advances, including while serving cached pieces. The selected playback window is filled in physical piece order, while actual blocked readers retain urgency. Speculative metadata-tail requests stay below the blocking frontier. Verified read completion is independent of deadline retirement. Verified-only and memory-storage integrity policies are unchanged.
 
 See [the reproducible engine comparison](benchmarks/README.md) for private-torrent range delivery, throughput, memory, and CPU measurement. A `benchmark`-labeled pull request runs the comparison against a hash-pinned bundled desktop TorrServer binary on the Linux native test runner.
 

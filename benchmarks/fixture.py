@@ -54,6 +54,8 @@ class Fixture:
         self.active_ports = set()
         self.workers = []
         self.bytes_sent = 0
+        self.duplicate_block_bytes = 0
+        self.sent_blocks = set()
         self.serving_peers = set()
         self.failures = []
         fixture = self
@@ -160,7 +162,19 @@ class Fixture:
             message(sock, 7, struct.pack(">II", piece, start) + self.payload[offset:offset + count])
             with self.lock:
                 self.bytes_sent += count
+                block = (piece, start, count)
+                if block in self.sent_blocks:
+                    self.duplicate_block_bytes += count
+                self.sent_blocks.add(block)
                 self.serving_peers.add(peer)
+
+    def transfer_stats(self):
+        with self.lock:
+            return {
+                "seed_bytes": self.bytes_sent,
+                "duplicate_block_bytes": self.duplicate_block_bytes,
+                "serving_peers": len(self.serving_peers),
+            }
 
     def close(self):
         self.stopped.set()

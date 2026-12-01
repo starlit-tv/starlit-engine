@@ -35,7 +35,7 @@ The candidate still starts its normal session discovery services; the
 private torrent does not use public trackers.
 
 Use `--peer-count 2 --piece-kib 1024 --size-mib 384 --sample-mib 16
---long-read-mib 300 --rate-mib 32 --repeat 1` for a larger, two-peer stress
+--long-read-mib 300 --rate-mib 32 --repeat 3` for a larger, two-peer stress
 case that reads beyond the nominal cache budget. The aggregate cap is split
 equally across seed connections. The report counts peers that actually sent
 data. Multiple loopback source addresses require OS support (tested by Linux CI).
@@ -56,6 +56,10 @@ HTTP range and content, records failures without silently discarding them,
 and writes the binary hashes and medians to `results.json`. Peak RSS is
 sampled every 50 ms; CPU excludes the peer and benchmark client processes.
 Startup is process launch to stream URL availability, not first frame.
+The report also records launch-to-first-byte latency and bytes sent by seeds
+during each range, including repeated identical block transfers. Repeated
+transfers include legitimate re-fetches after eviction as well as duplicate
+peer requests; this counter does not distinguish their causes.
 For runtime tuning, compare the initial range, distant seek and repeated range
 together; a faster first byte alone does not demonstrate improved delivery.
 Keep cache sizes, integrity checks and peer limits identical between revisions.
