@@ -1,7 +1,8 @@
 pluginManagement {
     repositories {
+        // The JVM Kotlin plugin marker, implementation and BOM are all on
+        // Maven Central. Avoid the redundant Plugin Portal redirect path.
         mavenCentral()
-        gradlePluginPortal()
     }
 }
 
