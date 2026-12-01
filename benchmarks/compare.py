@@ -178,7 +178,9 @@ def read_range(url, fixture, offset, count, label, launch_time=None):
             "max_gap_file_offset": max_gap_offset, "worst_gaps": worst_gaps,
             "stalls_over_50_ms": stalls, "stalled_ms": stalled_seconds * 1000,
             "seed_bytes": after["seed_bytes"] - before["seed_bytes"],
-            "duplicate_block_bytes": after["duplicate_block_bytes"] - before["duplicate_block_bytes"]}
+            "duplicate_block_bytes": after["duplicate_block_bytes"] - before["duplicate_block_bytes"],
+            "cancel_messages": after["cancel_messages"] - before["cancel_messages"],
+            "cancelled_bytes": after["cancelled_bytes"] - before["cancelled_bytes"]}
     if launch_time is not None:
         result["launch_to_first_byte_ms"] = (first - launch_time) * 1000
     return result

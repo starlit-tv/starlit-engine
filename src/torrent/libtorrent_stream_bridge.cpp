@@ -1459,7 +1459,8 @@ struct LibtorrentStreamBridge::Impl {
         };
         for (std::size_t ordinal = 0; ordinal < next_deadlines.size(); ++ordinal) {
             const auto piece = next_deadlines[ordinal];
-            if (ordinal < previous_deadlines.size() && previous_deadlines[ordinal] == piece) {
+            if (ordinal < previous_deadlines.size() && previous_deadlines[ordinal] == piece &&
+                previous->second.cold == plan.cold) {
                 continue;
             }
             try {
@@ -1468,7 +1469,9 @@ struct LibtorrentStreamBridge::Impl {
                 // A deadline reset must never cancel an active HTTP reader.
                 handle->set_piece_deadline(
                     lt::piece_index_t(static_cast<int>(piece)),
-                    deadline_for(ordinal)
+                    deadline_for(ordinal),
+                    plan.cold ? lt::deadline_flags_t{} :
+                        lt::torrent_handle::starlit_keep_wanted_requests
                 );
             } catch (const std::exception& error) {
                 fail_piece(PieceKey{id, piece}, error.what());
