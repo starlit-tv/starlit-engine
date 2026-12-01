@@ -8,8 +8,9 @@
 
 namespace {
 
-std::shared_ptr<std::vector<char>> bytes(const std::string& value) {
-    return std::make_shared<std::vector<char>>(value.begin(), value.end());
+nuvio::cache::VerifiedPiece bytes(const std::string& value) {
+    const auto owner = std::make_shared<const std::string>(value);
+    return {std::shared_ptr<const char>(owner, owner->data()), owner->size()};
 }
 
 }
@@ -18,12 +19,12 @@ NUVIO_TEST("verified piece cache evicts least recently used data within its byte
     nuvio::cache::VerifiedPieceCache cache(8);
     cache.put({"torrent", 0}, bytes("aaaa"));
     cache.put({"torrent", 1}, bytes("bbbb"));
-    NUVIO_EXPECT_TRUE(cache.get({"torrent", 0}) != nullptr);
+    NUVIO_EXPECT_TRUE(static_cast<bool>(cache.get({"torrent", 0})));
     cache.put({"torrent", 2}, bytes("cccc"));
 
-    NUVIO_EXPECT_TRUE(cache.get({"torrent", 0}) != nullptr);
-    NUVIO_EXPECT_TRUE(cache.get({"torrent", 1}) == nullptr);
-    NUVIO_EXPECT_TRUE(cache.get({"torrent", 2}) != nullptr);
+    NUVIO_EXPECT_TRUE(static_cast<bool>(cache.get({"torrent", 0})));
+    NUVIO_EXPECT_TRUE(!cache.get({"torrent", 1}));
+    NUVIO_EXPECT_TRUE(static_cast<bool>(cache.get({"torrent", 2})));
     const auto stats = cache.stats();
     NUVIO_EXPECT_EQ(stats.used_bytes, std::uint64_t(8));
     NUVIO_EXPECT_EQ(stats.entries, std::uint64_t(2));
@@ -36,14 +37,43 @@ NUVIO_TEST("verified piece cache removes one torrent without touching another") 
     cache.put({"second", 0}, bytes("bbbb"));
     cache.erase_torrent("first");
 
-    NUVIO_EXPECT_TRUE(cache.get({"first", 0}) == nullptr);
-    NUVIO_EXPECT_TRUE(cache.get({"second", 0}) != nullptr);
+    NUVIO_EXPECT_TRUE(!cache.get({"first", 0}));
+    NUVIO_EXPECT_TRUE(static_cast<bool>(cache.get({"second", 0})));
     NUVIO_EXPECT_EQ(cache.stats().used_bytes, std::uint64_t(4));
 }
 
 NUVIO_TEST("verified piece cache refuses an entry larger than its capacity") {
     nuvio::cache::VerifiedPieceCache cache(3);
     cache.put({"torrent", 0}, bytes("four"));
-    NUVIO_EXPECT_TRUE(cache.get({"torrent", 0}) == nullptr);
+    NUVIO_EXPECT_TRUE(!cache.get({"torrent", 0}));
+    NUVIO_EXPECT_EQ(cache.stats().used_bytes, std::uint64_t(0));
+}
+
+NUVIO_TEST("verified buffer survives eviction and retains its original allocation") {
+    nuvio::cache::VerifiedPieceCache cache(4);
+    auto owner = std::make_shared<const std::string>("abcd");
+    const auto* original = owner->data();
+    const std::weak_ptr<const std::string> lifetime = owner;
+    cache.put({"torrent", 0}, {
+        std::shared_ptr<const char>(owner, original), owner->size()
+    });
+    owner.reset();
+    auto reader = cache.get({"torrent", 0});
+    NUVIO_EXPECT_TRUE(reader.bytes().data() == original);
+    cache.put({"torrent", 1}, bytes("efgh"));
+    NUVIO_EXPECT_TRUE(!cache.get({"torrent", 0}));
+    NUVIO_EXPECT_TRUE(!lifetime.expired());
+    NUVIO_EXPECT_EQ(std::string(reader.bytes().begin(), reader.bytes().end()), std::string("abcd"));
+    NUVIO_EXPECT_EQ(cache.stats().used_bytes, std::uint64_t(4));
+    reader = {};
+    NUVIO_EXPECT_TRUE(lifetime.expired());
+}
+
+NUVIO_TEST("verified reads stay available when the cache is disabled") {
+    nuvio::cache::VerifiedPieceCache cache(0);
+    const auto reader = bytes("abcd");
+    cache.put({"torrent", 0}, reader);
+    NUVIO_EXPECT_TRUE(!cache.get({"torrent", 0}));
+    NUVIO_EXPECT_EQ(reader.size(), std::size_t(4));
     NUVIO_EXPECT_EQ(cache.stats().used_bytes, std::uint64_t(0));
 }

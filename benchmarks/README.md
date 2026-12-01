@@ -24,6 +24,18 @@ with a native driver from a previous revision to rotate all three engines on
 the same host. The `benchmark-reference` pull request label enables this
 additional comparison in CI; the reference is the pull request base commit.
 
+The `benchmark` label runs the same SHA-256-verified executables on two
+independently allocated Ubuntu 24.04 x64 runners. Native compilation and
+regression tests run once; only the measurement jobs are replicated. Each
+runner makes six fresh trials per engine per profile, exercising every
+ordering of the three engines. With both labels this yields 144 trials over
+four profiles: memory, disk, large-torrent sequential, and a constrained
+4 MiB/s link with 4 MiB pieces. Compare engines within the same runner before
+comparing results across runners. The report includes CPU model, available
+CPU count, kernel, load averages, individual trial order, median, minimum,
+maximum and median absolute deviation. These characterize variation but do
+not establish performance on every possible device.
+
 The defaults are three fresh processes per engine, 64 MiB payload,
 256 KiB pieces, 8 MiB start/seek/warm ranges and a 16 MiB/s peer cap.
 The memory profile uses a nominal 256 MiB cache/storage budget (candidate
@@ -35,7 +47,7 @@ The candidate still starts its normal session discovery services; the
 private torrent does not use public trackers.
 
 Use `--peer-count 2 --piece-kib 1024 --size-mib 384 --sample-mib 16
---long-read-mib 300 --rate-mib 32 --repeat 3` for a larger, two-peer stress
+--long-read-mib 300 --rate-mib 32 --repeat 6` for a larger, two-peer stress
 case that reads beyond the nominal cache budget. The aggregate cap is split
 equally across seed connections. The report counts peers that actually sent
 data. Multiple loopback source addresses require OS support (tested by Linux CI).
@@ -53,13 +65,18 @@ an unavailable swarm is reported as unavailable, not as a passing test.
 
 The output directory must not exist. Each trial validates exact byte length,
 HTTP range and content, records failures without silently discarding them,
-and writes the binary hashes and medians to `results.json`. Peak RSS is
+checks TorrServer's active storage mode and cache size, and writes binary
+hashes, host information, summary statistics and raw trials to `results.json`.
+Use `python -B -m unittest discover -s benchmarks` to check the reporting logic.
+Peak RSS is
 sampled every 50 ms; CPU excludes the peer and benchmark client processes.
 Startup is process launch to stream URL availability, not first frame.
 The report also records launch-to-first-byte latency and bytes sent by seeds
 during each range, including repeated identical block transfers. Repeated
 transfers include legitimate re-fetches after eviction as well as duplicate
-peer requests; this counter does not distinguish their causes.
+peer requests; this counter does not distinguish their causes. Inter-read
+gaps of at least 50 ms are also counted and summed. These are HTTP delivery
+gaps (including client and host scheduling), not measured player stalls.
 For runtime tuning, compare the initial range, distant seek and repeated range
 together; a faster first byte alone does not demonstrate improved delivery.
 Keep cache sizes, integrity checks and peer limits identical between revisions.

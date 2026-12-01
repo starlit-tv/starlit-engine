@@ -18,7 +18,7 @@ VerifiedPieceCache::VerifiedPieceCache(const std::uint64_t capacity_bytes)
     : capacity_bytes_(capacity_bytes) {
 }
 
-std::shared_ptr<std::vector<char>> VerifiedPieceCache::get(const PieceCacheKey& key) {
+VerifiedPiece VerifiedPieceCache::get(const PieceCacheKey& key) {
     const auto found = entries_.find(key);
     if (found == entries_.end()) {
         increment(misses_);
@@ -35,17 +35,17 @@ bool VerifiedPieceCache::contains(const PieceCacheKey& key) const {
 
 void VerifiedPieceCache::put(
     PieceCacheKey key,
-    std::shared_ptr<std::vector<char>> data
+    VerifiedPiece data
 ) {
     const auto existing = entries_.find(key);
     if (existing != entries_.end()) {
         erase(existing);
     }
-    if (!data || data->empty() || data->size() > capacity_bytes_) {
+    if (!data || data.size() > capacity_bytes_) {
         return;
     }
     while (!recency_.empty() &&
-           used_bytes_ > capacity_bytes_ - data->size()) {
+           used_bytes_ > capacity_bytes_ - data.size()) {
         const auto least_recent = entries_.find(recency_.back());
         if (least_recent == entries_.end()) {
             recency_.pop_back();
@@ -55,7 +55,7 @@ void VerifiedPieceCache::put(
         increment(evictions_);
     }
     recency_.push_front(key);
-    const auto data_size = static_cast<std::uint64_t>(data->size());
+    const auto data_size = static_cast<std::uint64_t>(data.size());
     used_bytes_ += data_size;
     try {
         const auto inserted = entries_.emplace(
@@ -104,7 +104,7 @@ PieceCacheStats VerifiedPieceCache::stats() const {
 void VerifiedPieceCache::erase(
     const std::unordered_map<PieceCacheKey, Entry, PieceCacheKeyHash>::iterator entry
 ) {
-    used_bytes_ -= static_cast<std::uint64_t>(entry->second.data->size());
+    used_bytes_ -= static_cast<std::uint64_t>(entry->second.data.size());
     recency_.erase(entry->second.recency);
     entries_.erase(entry);
 }

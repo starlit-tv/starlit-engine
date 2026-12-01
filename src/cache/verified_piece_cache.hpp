@@ -1,14 +1,38 @@
 #ifndef NUVIO_ENGINE_VERIFIED_PIECE_CACHE_HPP
 #define NUVIO_ENGINE_VERIFIED_PIECE_CACHE_HPP
 
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <list>
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <vector>
+#include <utility>
 
 namespace nuvio::cache {
+
+// A verified piece owns an immutable buffer independently of the cache entry.
+// The native backend can retain libtorrent's completed read buffer without
+// copying it; readers retain their view even after eviction or torrent removal.
+class VerifiedPiece {
+public:
+    VerifiedPiece() = default;
+    VerifiedPiece(std::shared_ptr<const char> owner, std::size_t size)
+        : owner_(std::move(owner)), size_(owner_ ? size : 0) {}
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return owner_ && size_ != 0;
+    }
+    [[nodiscard]] std::size_t size() const noexcept { return owner_ ? size_ : 0; }
+    [[nodiscard]] std::span<const char> bytes() const noexcept {
+        return {owner_.get(), size()};
+    }
+
+private:
+    std::shared_ptr<const char> owner_;
+    std::size_t size_ = 0;
+};
 
 struct PieceCacheKey {
     std::string torrent_id;
@@ -34,9 +58,9 @@ class VerifiedPieceCache {
 public:
     explicit VerifiedPieceCache(std::uint64_t capacity_bytes);
 
-    [[nodiscard]] std::shared_ptr<std::vector<char>> get(const PieceCacheKey& key);
+    [[nodiscard]] VerifiedPiece get(const PieceCacheKey& key);
     [[nodiscard]] bool contains(const PieceCacheKey& key) const;
-    void put(PieceCacheKey key, std::shared_ptr<std::vector<char>> data);
+    void put(PieceCacheKey key, VerifiedPiece data);
     void erase_torrent(const std::string& torrent_id);
     void clear();
 
@@ -44,7 +68,7 @@ public:
 
 private:
     struct Entry {
-        std::shared_ptr<std::vector<char>> data;
+        VerifiedPiece data;
         std::list<PieceCacheKey>::iterator recency;
     };
 

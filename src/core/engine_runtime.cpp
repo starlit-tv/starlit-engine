@@ -256,7 +256,7 @@ void EngineRuntime::run() {
                     !commands_.empty();
             });
             if (alert_wake_pending_ && !wake_pending_ && !stopping_ && commands_.empty() &&
-                !backend_->has_waiting_readers()) {
+                !backend_->has_latency_sensitive_work()) {
                 // Alert-only wakeup: coalesce bursts of alerts into one pass per
                 // interval. Commands, HTTP requests and shutdown cut this short.
                 const auto earliest = last_iteration_end_ + alert_coalesce_interval;

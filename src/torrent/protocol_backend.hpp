@@ -176,9 +176,9 @@ public:
     // Wakeup for backend alert notifications; the runtime coalesces these.
     virtual void set_alert_wakeup(std::function<void()>) {
     }
-    // Called on the runtime thread. Do not batch alerts while HTTP readers
-    // are waiting for piece data; idle/background alerts can still coalesce.
-    [[nodiscard]] virtual bool has_waiting_readers() const noexcept {
+    // Called on the runtime thread. Process pending interactive operations
+    // promptly; idle/background alerts can still coalesce.
+    [[nodiscard]] virtual bool has_latency_sensitive_work() const noexcept {
         return false;
     }
     // Longest time the runtime may sleep before it has to poll again when no
