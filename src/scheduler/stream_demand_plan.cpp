@@ -21,6 +21,19 @@ void merge_schedule(
 
 }
 
+std::vector<std::uint32_t> retired_piece_deadlines(
+    const std::vector<std::uint32_t>& previous,
+    const std::vector<std::uint32_t>& next
+) {
+    std::vector<std::uint32_t> retired;
+    for (const auto piece : previous) {
+        if (std::ranges::find(next, piece) == next.end()) {
+            retired.push_back(piece);
+        }
+    }
+    return retired;
+}
+
 StreamDemandPlan build_stream_demand_plan(
     std::vector<StreamDemand> demands,
     const StreamWindow& window

@@ -1,4 +1,4 @@
-"""Deterministic private torrent and a single loopback BitTorrent seed."""
+"""Deterministic private torrent and controlled loopback BitTorrent seeds."""
 import hashlib
 import http.server
 import socket
@@ -7,7 +7,6 @@ import threading
 import time
 import urllib.parse
 
-PIECE = 256 * 1024
 MIB = 1024 * 1024
 
 
@@ -36,15 +35,17 @@ def message(sock, kind, body=b""):
 
 
 class Fixture:
-    def __init__(self, size_mib, rate_mib):
+    def __init__(self, size_mib, rate_mib, piece_kib=256, peer_count=1):
         # Distinct SHA-1 hashes for each piece; no identical zero-filled pieces.
         size = size_mib * MIB
         self.payload = hashlib.shake_256(b"starlit-engine-benchmark-v1").digest(size)
-        self.rate = rate_mib * MIB
+        self.piece_size = piece_kib * 1024
+        self.peer_count = peer_count
+        self.rate = rate_mib * MIB / peer_count
         self.info = bencode({
-            b"length": size, b"name": b"fixture.mp4", b"piece length": PIECE,
-            b"pieces": b"".join(hashlib.sha1(self.payload[i:i + PIECE]).digest()
-                                for i in range(0, size, PIECE)), b"private": 1,
+            b"length": size, b"name": b"fixture.mp4", b"piece length": self.piece_size,
+            b"pieces": b"".join(hashlib.sha1(self.payload[i:i + self.piece_size]).digest()
+                                for i in range(0, size, self.piece_size)), b"private": 1,
         })
         self.info_hash = hashlib.sha1(self.info).digest()
         self.stopped = threading.Event()
@@ -53,6 +54,7 @@ class Fixture:
         self.active_ports = set()
         self.workers = []
         self.bytes_sent = 0
+        self.serving_peers = set()
         self.failures = []
         fixture = self
 
@@ -95,36 +97,43 @@ class Fixture:
 
     def connect(self, port):
         with self.lock:
-            if self.stopped.is_set() or port in self.active_ports:
+            if self.stopped.is_set():
                 return
-            self.active_ports.add(port)
-            worker = threading.Thread(target=self._serve, args=(port,), daemon=True)
-            self.workers.append(worker)
-            worker.start()
+            for peer in range(self.peer_count):
+                key = (port, peer)
+                if key in self.active_ports:
+                    continue
+                self.active_ports.add(key)
+                worker = threading.Thread(target=self._serve, args=key, daemon=True)
+                self.workers.append(worker)
+                worker.start()
 
-    def _serve(self, port):
+    def _serve(self, port, peer):
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            # Distinct loopback IPs avoid per-IP peer deduplication.
+            with socket.create_connection(("127.0.0.1", port), timeout=5,
+                                          source_address=(f"127.0.0.{peer + 1}", 0)) as sock:
                 sock.settimeout(60)
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 with self.lock:
                     self.sockets.add(sock)
-                self._exchange(sock)
+                self._exchange(sock, peer)
         except (OSError, EOFError, ValueError) as error:
             if not self.stopped.is_set():
                 with self.lock:
                     self.failures.append(str(error))
         finally:
             with self.lock:
-                self.active_ports.discard(port)
+                self.active_ports.discard((port, peer))
                 self.sockets = {item for item in self.sockets if item.fileno() != -1}
 
-    def _exchange(self, sock):
-        sock.sendall(b"\x13BitTorrent protocol" + bytes(8) + self.info_hash + b"-SLTEST-012345678901")
+    def _exchange(self, sock, peer):
+        peer_id = f"-SLTEST-{peer:012d}".encode()
+        sock.sendall(b"\x13BitTorrent protocol" + bytes(8) + self.info_hash + peer_id)
         handshake = read_exact(sock, 68)
         if handshake[0] != 19 or handshake[28:48] != self.info_hash:
             raise ValueError("unexpected peer handshake")
-        pieces = (len(self.payload) + PIECE - 1) // PIECE
+        pieces = (len(self.payload) + self.piece_size - 1) // self.piece_size
         bitfield = bytes((0xff << (8 - min(8, pieces - i))) & 255 for i in range(0, pieces, 8))
         message(sock, 5, bitfield)
         message(sock, 1)
@@ -141,8 +150,8 @@ class Fixture:
             if len(request) != 13:
                 raise ValueError("invalid block request")
             piece, start, count = struct.unpack(">III", request[1:])
-            offset = piece * PIECE + start
-            if not (0 < count <= 16384 and start + count <= PIECE and offset + count <= len(self.payload)):
+            offset = piece * self.piece_size + start
+            if not (0 < count <= 16384 and start + count <= self.piece_size and offset + count <= len(self.payload)):
                 raise ValueError("out-of-range block request")
             if self.rate:
                 next_send = max(next_send, time.perf_counter()) + count / self.rate
@@ -151,6 +160,7 @@ class Fixture:
             message(sock, 7, struct.pack(">II", piece, start) + self.payload[offset:offset + count])
             with self.lock:
                 self.bytes_sent += count
+                self.serving_peers.add(peer)
 
     def close(self):
         self.stopped.set()

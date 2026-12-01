@@ -281,6 +281,16 @@ NUVIO_TEST("only readers keep blocking pieces beside the focused demand") {
     NUVIO_EXPECT_TRUE(!priority_for(plan, 5).has_value());
 }
 
+NUVIO_TEST("deadline retirement preserves overlapping pieces across a seek") {
+    using nuvio::scheduler::retired_piece_deadlines;
+    const std::vector<std::uint32_t> previous{10, 11, 12, 13};
+    NUVIO_EXPECT_EQ(retired_piece_deadlines(previous, {11, 12, 13, 14}),
+        (std::vector<std::uint32_t>{10}));
+    NUVIO_EXPECT_EQ(retired_piece_deadlines(previous, {20, 21}), previous);
+    NUVIO_EXPECT_EQ(retired_piece_deadlines(previous, {}), previous);
+    NUVIO_EXPECT_TRUE(retired_piece_deadlines(previous, {13, 12, 11, 10}).empty());
+}
+
 NUVIO_TEST("no demands produce an empty plan") {
     const auto plan = build_stream_demand_plan({}, window);
 

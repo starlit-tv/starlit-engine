@@ -56,6 +56,13 @@ struct StreamDemandPlan {
     bool cold = false;
 };
 
+// Deadlines removed by the next schedule must be cleared before priorities
+// are reapplied, because libtorrent resets a retired piece to low priority.
+[[nodiscard]] std::vector<std::uint32_t> retired_piece_deadlines(
+    const std::vector<std::uint32_t>& previous,
+    const std::vector<std::uint32_t>& next
+);
+
 [[nodiscard]] StreamDemandPlan build_stream_demand_plan(
     std::vector<StreamDemand> demands,
     const StreamWindow& window
