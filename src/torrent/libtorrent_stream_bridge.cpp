@@ -48,8 +48,11 @@ namespace {
 constexpr std::size_t maximum_http_commands = 4096;
 constexpr std::size_t stream_worker_count = 16;
 constexpr std::chrono::seconds piece_wait_timeout{60};
-constexpr std::uint64_t critical_window_bytes = 8 * 1024 * 1024;
-constexpr std::uint32_t critical_piece_limit = 16;
+// Keep only a small contiguous frontier at libtorrent's maximum priority.
+// A broad set of top-priority pieces competes with the blocking piece in the
+// peer picker, which can create long gaps even on a fast connection.
+constexpr std::uint64_t critical_window_bytes = 768 * 1024;
+constexpr std::uint32_t critical_piece_limit = 3;
 constexpr std::uint64_t playback_window_bytes = 32 * 1024 * 1024;
 constexpr std::uint64_t minimum_readahead_bytes = 64 * 1024 * 1024;
 constexpr std::uint64_t maximum_readahead_bytes = 256 * 1024 * 1024;
@@ -153,7 +156,9 @@ lt::download_priority_t download_priority_for(
     case scheduler::PriorityClass::playback:
         return lt::default_priority;
     case scheduler::PriorityClass::metadata_tail:
-        return cold ? lt::download_priority_t{6} : lt::top_priority;
+        // A metadata probe can still make its own blocking demand urgent.
+        // Speculative tail pieces must not compete with the playback frontier.
+        return cold ? lt::download_priority_t{6} : lt::download_priority_t{5};
     case scheduler::PriorityClass::readahead:
         return lt::low_priority;
     }
@@ -1173,9 +1178,8 @@ struct LibtorrentStreamBridge::Impl {
         return false;
     }
 
-    // Bulk streams set no deadlines, and playback deadlines can be superseded
-    // by another reader. If no read is already outstanding, request the
-    // verified piece as soon as it completes.
+    // Reads are independent of piece deadlines in every stream mode.
+    // Request the verified piece as soon as it completes.
     void handle_piece_finished(const lt::piece_finished_alert& alert) {
         if (piece_waiters.empty()) {
             return;
@@ -1295,6 +1299,26 @@ struct LibtorrentStreamBridge::Impl {
             }
         }
 
+        static const std::vector<std::uint32_t> no_deadlines;
+        const auto& previous_deadlines = previous == current_schedules.end()
+            ? no_deadlines
+            : previous->second.deadline_order;
+        const auto& next_deadlines = plan.deadline_order;
+        const auto retired = scheduler::retired_piece_deadlines(previous_deadlines, next_deadlines);
+
+        // Resetting a libtorrent deadline lowers its piece priority. Retire
+        // deadlines before applying the new priorities, even across a seek.
+        for (const auto piece : retired) {
+            try {
+                const auto index = lt::piece_index_t(static_cast<int>(piece));
+                handle->reset_piece_deadline(index);
+                if (previous->second.first_blocks.contains(piece)) {
+                    handle->set_piece_first_block(index, 0);
+                }
+            } catch (...) {
+            }
+        }
+
         try {
             if (previous == current_schedules.end()) {
                 const auto metadata = handle->torrent_file();
@@ -1338,6 +1362,7 @@ struct LibtorrentStreamBridge::Impl {
                 for (const auto& [piece, priority] : combined) {
                     const auto old = previous->second.priorities.find(piece);
                     if (old == previous->second.priorities.end() ||
+                        std::ranges::find(retired, piece) != retired.end() ||
                         download_priority_for(old->second, previous->second.cold) !=
                             download_priority_for(priority, plan.cold)) {
                         updates.emplace_back(
@@ -1353,64 +1378,26 @@ struct LibtorrentStreamBridge::Impl {
         } catch (...) {
         }
 
-        static const std::vector<std::uint32_t> no_deadlines;
-        const auto& previous_deadlines = previous == current_schedules.end()
-            ? no_deadlines
-            : previous->second.deadline_order;
-        const auto& next_deadlines = plan.deadline_order;
-        const auto in_next = [&](const std::uint32_t piece) {
-            return std::ranges::find(next_deadlines, piece) != next_deadlines.end();
-        };
         const auto in_previous = [&](const std::uint32_t piece) {
             return std::ranges::find(previous_deadlines, piece) != previous_deadlines.end();
         };
-        const auto reset_deadline = [&](const std::uint32_t piece) {
-            try {
-                handle->reset_piece_deadline(lt::piece_index_t(static_cast<int>(piece)));
-            } catch (...) {
-            }
-            requested_reads.erase(PieceKey{id, piece});
-        };
-        const auto jumped = !previous_deadlines.empty() && !next_deadlines.empty() &&
-            std::ranges::none_of(previous_deadlines, in_next);
-        if (jumped) {
-            for (const auto piece : previous_deadlines) {
-                reset_deadline(piece);
-            }
-        }
         for (std::size_t ordinal = 0; ordinal < next_deadlines.size(); ++ordinal) {
             const auto piece = next_deadlines[ordinal];
-            const PieceKey key{id, piece};
-            const auto read_requested = requested_reads.contains(key);
-            const auto wants_read = piece_waiters.contains(key) && !read_requested;
-            const auto unchanged = !jumped &&
-                ordinal < previous_deadlines.size() &&
-                previous_deadlines[ordinal] == piece;
-            if (unchanged && !wants_read) {
+            if (ordinal < previous_deadlines.size() && previous_deadlines[ordinal] == piece) {
                 continue;
             }
             try {
+                // Reads have their own lifetime: piece_finished_alert starts
+                // the read, and the watchdog covers missed notifications.
+                // A deadline reset must never cancel an active HTTP reader.
                 handle->set_piece_deadline(
                     lt::piece_index_t(static_cast<int>(piece)),
-                    deadline_for(ordinal),
-                    wants_read || read_requested
-                        ? lt::torrent_handle::alert_when_available
-                        : lt::deadline_flags_t{}
+                    deadline_for(ordinal)
                 );
-                if (wants_read) {
-                    requested_reads.try_emplace(key, std::chrono::steady_clock::now());
-                }
             } catch (const std::exception& error) {
-                fail_piece(key, error.what());
+                fail_piece(PieceKey{id, piece}, error.what());
             } catch (...) {
-                fail_piece(key, "failed to request blocking piece");
-            }
-        }
-        if (!jumped) {
-            for (const auto piece : previous_deadlines) {
-                if (!in_next(piece)) {
-                    reset_deadline(piece);
-                }
+                fail_piece(PieceKey{id, piece}, "failed to prioritize blocking piece");
             }
         }
         std::map<std::uint32_t, int> applied_first_blocks;
@@ -1418,7 +1405,7 @@ struct LibtorrentStreamBridge::Impl {
             const auto wanted = first_blocks.find(piece);
             const auto block = wanted == first_blocks.end() ? 0 : wanted->second;
             const auto previous_block = [&] {
-                if (jumped || previous == current_schedules.end()) {
+                if (previous == current_schedules.end()) {
                     return 0;
                 }
                 const auto found = previous->second.first_blocks.find(piece);

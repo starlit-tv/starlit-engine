@@ -60,7 +60,8 @@ target_include_directories(
 )
 
 if(MSVC)
-    target_compile_options(nuvio_engine_tests PRIVATE /W4 /permissive-)
+    # Match libtorrent's MSVC language-version detection for C++20 consumers.
+    target_compile_options(nuvio_engine_tests PRIVATE /W4 /permissive- /Zc:__cplusplus)
 else()
     target_compile_options(nuvio_engine_tests PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 endif()
