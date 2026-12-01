@@ -124,6 +124,11 @@ NUVIO_TEST("verified snapshot runs stop at the first missing or invalid piece") 
     NUVIO_EXPECT_TRUE(store.write(*torrent, 1, 4, 0, text("WXYZ")));
     NUVIO_EXPECT_EQ(store.verified_run("torrent", 0, expected).size(), std::size_t(1));
     NUVIO_EXPECT_EQ(std::string(all[1]->begin(), all[1]->end()), std::string("abcd"));
+    const auto replacement = store.piece(*torrent, 1);
+    store.remember_sha1(*torrent, 1, replacement, digest);
+    store.release("torrent", 1);
+    NUVIO_EXPECT_EQ(store.verified_run("torrent", 0, expected).size(), std::size_t(1));
+    NUVIO_EXPECT_TRUE(store.verified_run("torrent", 0, {}).empty());
     store.release("torrent", 0);
     NUVIO_EXPECT_TRUE(store.verified_run("torrent", 0, expected).empty());
     NUVIO_EXPECT_TRUE(store.verified_run("other", 0, expected).empty());
