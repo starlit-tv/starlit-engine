@@ -295,6 +295,8 @@ def main():
     parser.add_argument("--candidate", type=pathlib.Path)
     parser.add_argument("--previous", type=pathlib.Path,
                         help="optional previous native engine driver built with identical settings")
+    parser.add_argument("--upstream", type=pathlib.Path,
+                        help="optional unmodified Nuvio Engine playback driver")
     parser.add_argument("--output", type=pathlib.Path, required=True, help="new directory for trials and JSON")
     parser.add_argument("--size-mib", type=int, default=64)
     parser.add_argument("--sample-mib", type=int, default=8)
@@ -308,8 +310,8 @@ def main():
     parser.add_argument("--order-offset", type=int, default=0, help="offset into balanced engine order permutations")
     args = parser.parse_args()
     binaries = {name: path.resolve(strict=True) for name, path in
-                (("baseline", args.baseline), ("previous", args.previous),
-                 ("candidate", args.candidate)) if path}
+                (("baseline", args.baseline), ("upstream", args.upstream),
+                 ("previous", args.previous), ("candidate", args.candidate)) if path}
     if (not binaries or not 1 <= args.repeat <= 20 or not 1 <= args.sample_mib <= 64
             or not 2 * args.sample_mib <= args.size_mib <= 512
             or not 0 <= args.long_read_mib <= args.size_mib

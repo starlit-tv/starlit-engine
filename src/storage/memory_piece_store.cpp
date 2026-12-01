@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 
 namespace nuvio::storage {
 
@@ -123,6 +124,32 @@ MemoryPieceStore::Piece MemoryPieceStore::verified_piece(
         return {};
     }
     return found->second.buffer;
+}
+
+std::vector<MemoryPieceStore::Piece> MemoryPieceStore::verified_run(
+    const std::string& key, const std::uint32_t first,
+    const std::span<const Sha1> expected
+) const {
+    std::vector<Piece> result;
+    std::lock_guard lock(mutex_);
+    const auto registered = torrents_.find(key);
+    const auto torrent = registered == torrents_.end() ? nullptr : registered->second.lock();
+    if (!torrent) {
+        return result;
+    }
+    result.reserve(expected.size());
+    for (std::size_t offset = 0; offset < expected.size(); ++offset) {
+        if (offset > std::numeric_limits<std::uint32_t>::max() - first) {
+            break;
+        }
+        const auto found = torrent->pieces_.find(first + static_cast<std::uint32_t>(offset));
+        if (found == torrent->pieces_.end() || !found->second.digest ||
+            *found->second.digest != expected[offset]) {
+            break;
+        }
+        result.push_back(found->second.buffer);
+    }
+    return result;
 }
 
 void MemoryPieceStore::erase(Torrent& torrent, const std::uint32_t piece) {

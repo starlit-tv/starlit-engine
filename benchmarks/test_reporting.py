@@ -15,6 +15,15 @@ class ReportingTest(unittest.TestCase):
                 self.assertEqual(sum(row[column] == name for row in orders[:3]), 1)
         self.assertEqual(round_order(names, 6), orders[0])
 
+    def test_four_rounds_balance_positions_and_carryover(self):
+        names = ["baseline", "upstream", "previous", "candidate"]
+        orders = [round_order(names, index) for index in range(4)]
+        for column in range(4):
+            self.assertEqual({row[column] for row in orders}, set(names))
+        adjacent = [pair for row in orders for pair in zip(row, row[1:])]
+        self.assertEqual(len(set(adjacent)), 12)
+        self.assertEqual(round_order(names, 4), orders[0])
+
     def test_spread_is_robust_to_one_outlier(self):
         self.assertEqual(distribution([1, 2, 2, 3, 100]),
                          {"n": 5, "min": 1, "median": 2, "max": 100, "mad": 1})

@@ -17,13 +17,14 @@
 
 namespace nuvio::torrent {
 
-// At most 512 KiB total and eight pieces including the current piece.
+// At most 1 MiB total and sixteen pieces including the current piece.
+// A batch contains ready snapshots only; a cache miss never waits on the batch.
 // Larger pieces and bulk downloads keep individual read/cursor updates.
 inline std::uint32_t memory_read_following_limit(
     const std::uint32_t piece_size, const std::uint32_t remaining
 ) {
-    constexpr std::uint32_t batch_bytes = 512 * 1024;
-    constexpr std::uint32_t max_pieces = 8;
+    constexpr std::uint32_t batch_bytes = 1024 * 1024;
+    constexpr std::uint32_t max_pieces = 16;
     if (piece_size == 0 || piece_size > 128 * 1024) {
         return 0;
     }
@@ -64,12 +65,14 @@ inline std::vector<cache::VerifiedPiece> read_verified_memory_following(
     std::vector<cache::VerifiedPiece> result;
     try {
         const auto count = static_cast<std::uint32_t>(metadata.num_pieces());
-        if (key.piece >= count || limit == 0) {
+        if (!store || !metadata.info_hashes().has_v1() || metadata.info_hashes().has_v2() ||
+            key.piece >= count || limit == 0) {
             return result;
         }
         const auto status = handle.status(lt::torrent_handle::query_pieces);
         const auto following = std::min(limit, count - key.piece - 1);
-        result.reserve(following);
+        std::vector<storage::MemoryPieceStore::Sha1> digests;
+        digests.reserve(following);
         for (std::uint32_t i = 1; i <= following; ++i) {
             const auto piece = key.piece + i;
             const auto index = lt::piece_index_t(static_cast<int>(piece));
@@ -77,11 +80,21 @@ inline std::vector<cache::VerifiedPiece> read_verified_memory_following(
                 (index >= status.pieces.end_index() || !status.pieces[index])) {
                 break;
             }
-            auto data = read_verified_memory_piece(store, {key.torrent_id, piece}, metadata);
-            if (!data) {
+            const auto hash = metadata.hash_for_piece(index);
+            auto& digest = digests.emplace_back();
+            std::ranges::copy(std::span<const char, 20>(hash.data(), 20), digest.begin());
+        }
+        auto snapshots = store->verified_run(key.torrent_id, key.piece + 1, digests);
+        result.reserve(snapshots.size());
+        for (std::size_t i = 0; i < snapshots.size(); ++i) {
+            auto& snapshot = snapshots[i];
+            const auto index = lt::piece_index_t(static_cast<int>(key.piece + 1 + i));
+            if (!snapshot || snapshot->size() != static_cast<std::size_t>(metadata.piece_size(index))) {
                 break;
             }
-            result.push_back(std::move(data));
+            const auto* bytes = snapshot->data();
+            const auto size = snapshot->size();
+            result.emplace_back(std::shared_ptr<const char>(std::move(snapshot), bytes), size);
         }
     } catch (const std::exception&) {
         // Optional batching can fail during removal or storage pressure.

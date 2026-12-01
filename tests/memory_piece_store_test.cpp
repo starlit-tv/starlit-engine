@@ -106,6 +106,29 @@ NUVIO_TEST("memory piece store only exposes a snapshot with the expected digest"
     NUVIO_EXPECT_EQ(store.used_bytes(), std::uint64_t(0));
 }
 
+NUVIO_TEST("verified snapshot runs stop at the first missing or invalid piece") {
+    using Store = nuvio::storage::MemoryPieceStore;
+    Store store;
+    const auto torrent = store.attach("torrent");
+    const Store::Sha1 digest{'a'};
+    const Store::Sha1 wrong{'b'};
+    const std::array expected{digest, digest, digest};
+    for (const auto piece : {0U, 1U, 2U}) {
+        NUVIO_EXPECT_TRUE(store.write(*torrent, piece, 4, 0, text("abcd")));
+        store.remember_sha1(*torrent, piece, store.piece(*torrent, piece), digest);
+    }
+    const auto all = store.verified_run("torrent", 0, expected);
+    NUVIO_EXPECT_EQ(all.size(), std::size_t(3));
+    const std::array mismatch{digest, wrong, digest};
+    NUVIO_EXPECT_EQ(store.verified_run("torrent", 0, mismatch).size(), std::size_t(1));
+    NUVIO_EXPECT_TRUE(store.write(*torrent, 1, 4, 0, text("WXYZ")));
+    NUVIO_EXPECT_EQ(store.verified_run("torrent", 0, expected).size(), std::size_t(1));
+    NUVIO_EXPECT_EQ(std::string(all[1]->begin(), all[1]->end()), std::string("abcd"));
+    store.release("torrent", 0);
+    NUVIO_EXPECT_TRUE(store.verified_run("torrent", 0, expected).empty());
+    NUVIO_EXPECT_TRUE(store.verified_run("other", 0, expected).empty());
+}
+
 NUVIO_TEST("memory piece store erases a failed piece and frees its bytes") {
     nuvio::storage::MemoryPieceStore store;
     const auto torrent = store.attach("torrent");

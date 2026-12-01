@@ -20,18 +20,30 @@ python -B benchmarks/compare.py --baseline /path/to/TorrServer --candidate build
 On Windows use the appropriate executable paths. Process RSS and CPU measurements use `/proc` on Linux or the optional
 `psutil` package on other platforms. Omit either
 engine argument to run a single-engine qualification. Pass `--previous`
-with a native driver from a previous revision to rotate all three engines on
-the same host. The `benchmark-reference` pull request label enables this
+with a native driver from a previous revision to include it on the same host. The `benchmark-reference` pull request label enables this
 additional comparison in CI; the reference is the pull request base commit.
 If native dependency patches or CMake configuration differ, CI builds the
 reference in a separate clean checkout so it cannot inherit candidate patches.
+
+The `benchmark` label builds an original, unmodified Nuvio Engine 0.1.7
+at `371c9fa4f57cd8f025f3fec69d609fb44fee41c6` in an isolated checkout
+with its own pinned dependencies and patches. Only a playback driver is
+adapted to its original ABI. Use `--upstream` to include this executable
+in local comparisons. On Linux, build the pinned upstream driver with
+`bash scripts/build-benchmark-upstream.sh` and pass
+`--upstream build/benchmark-upstream/programs/upstream`. The original engine
+and Starlit may differ in
+when they deliver verified data; byte-exact ranges alone do not prove
+that all engines provide equivalent pre-delivery integrity.
 
 The `benchmark` label runs the same SHA-256-verified executables on two
 independently allocated Ubuntu 24.04 x64 runners. Native compilation and
 regression tests run once; only the measurement jobs are replicated. Each
 runner makes six fresh trials per engine per profile, exercising every
-ordering of the three engines. With both labels this yields 180 trials over
-five profiles: memory, disk, small 64 KiB pieces, large-torrent sequential,
+ordering of three engines. With `benchmark-reference`, a four-engine
+Williams design balances each engine's position and preceding engine
+across eight fresh trials per engine per runner and profile. This yields
+320 trials over five profiles: memory, disk, small 64 KiB pieces, large-torrent sequential,
 and a constrained 4 MiB/s link with 4 MiB pieces. Compare engines within the same runner before
 comparing results across runners. The report includes CPU model, available
 CPU count, kernel, load averages, individual trial order, median, minimum,

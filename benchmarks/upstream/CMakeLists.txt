@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.24)
+project(starlit_upstream_benchmark LANGUAGES C CXX)
+
+if(NOT DEFINED NUVIO_UPSTREAM_SOURCE)
+    message(FATAL_ERROR "NUVIO_UPSTREAM_SOURCE must identify a clean upstream checkout")
+endif()
+set(NUVIO_ENGINE_BUILD_TESTS OFF CACHE BOOL "Build upstream tests")
+set(NUVIO_ENGINE_ENABLE_LIBTORRENT ON CACHE BOOL "Use upstream native backend")
+add_subdirectory("${NUVIO_UPSTREAM_SOURCE}" upstream)
+add_executable(nuvio_benchmark_driver ../driver.cpp)
+target_compile_definitions(nuvio_benchmark_driver PRIVATE STARLIT_BENCHMARK_UPSTREAM)
+target_compile_features(nuvio_benchmark_driver PRIVATE cxx_std_20)
+target_link_libraries(nuvio_benchmark_driver PRIVATE Nuvio::Engine)

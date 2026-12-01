@@ -25,6 +25,11 @@ def round_order(engines, index):
     # All six orderings occur once every six rounds with three engines.
     # This balances position and carry-over effects, not only first place.
     names = tuple(engines)
+    if len(names) == 4:
+        # Four-engine Williams design: each engine occurs in every position
+        # and precedes every other engine exactly once per four rounds.
+        offsets = (0, 1, 3, 2)
+        return tuple(names[(offset + index) % 4] for offset in offsets)
     rotations = [names[i:] + names[:i] for i in range(len(names))]
     orders = rotations + [order for order in itertools.permutations(names) if order not in rotations]
     return orders[index % len(orders)]
