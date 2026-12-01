@@ -19,6 +19,8 @@
 #include <libtorrent/alert_types.hpp>
 #include <libtorrent/bencode.hpp>
 #include <libtorrent/create_torrent.hpp>
+#include <libtorrent/hex.hpp>
+#include <span>
 #include <libtorrent/posix_disk_io.hpp>
 #include <libtorrent/session.hpp>
 #include <libtorrent/session_params.hpp>
@@ -97,7 +99,9 @@ std::size_t regular_files(const std::filesystem::path& root) {
 
 }
 
-NUVIO_TEST("memory disk io downloads and verifies a torrent without writing payload files") {
+namespace {
+
+void check_memory_transfer(lt::create_flags_t flags, bool expect_v1_snapshot) {
     MemoryDiskIoDirectories directories;
     std::string content;
     for (int index = 0; index < 3 * piece_length + 123; ++index) {
@@ -109,7 +113,7 @@ NUVIO_TEST("memory disk io downloads and verifies a torrent without writing payl
     }
     lt::file_storage files;
     lt::add_files(files, (directories.seeder() / "payload.bin").string());
-    lt::create_torrent creator(files, piece_length);
+    lt::create_torrent creator(files, piece_length, flags);
     lt::set_piece_hashes(creator, directories.seeder().string());
     std::vector<char> encoded;
     lt::bencode(std::back_inserter(encoded), creator.generate());
@@ -141,6 +145,16 @@ NUVIO_TEST("memory disk io downloads and verifies a torrent without writing payl
     NUVIO_EXPECT_EQ(store->stored_pieces(), std::uint64_t(4));
     NUVIO_EXPECT_EQ(regular_files(directories.leecher()), std::size_t(0));
 
+    if (expect_v1_snapshot) {
+        const auto expected = metadata->hash_for_piece(lt::piece_index_t(3));
+        const auto key = lt::aux::to_hex(metadata->info_hashes().get_best());
+        const auto snapshot = store->verified_piece(key, 3,
+            std::span<const char, 20>(expected.data(), 20));
+        NUVIO_EXPECT_TRUE(snapshot != nullptr);
+        NUVIO_EXPECT_EQ(std::string(snapshot->begin(), snapshot->end()),
+            content.substr(3 * piece_length));
+    }
+
     downloading.read_piece(lt::piece_index_t(3));
     std::string last_piece;
     wait_until([&] {
@@ -157,4 +171,14 @@ NUVIO_TEST("memory disk io downloads and verifies a torrent without writing payl
         return false;
     }, "memory piece read");
     NUVIO_EXPECT_EQ(last_piece, content.substr(3 * piece_length));
+}
+
+}
+
+NUVIO_TEST("memory disk io downloads and verifies a hybrid torrent without payload files") {
+    check_memory_transfer({}, false);
+}
+
+NUVIO_TEST("memory disk io retains the exact hashed snapshot of a v1 torrent") {
+    check_memory_transfer(lt::create_torrent::v1_only, true);
 }

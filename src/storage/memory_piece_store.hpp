@@ -1,9 +1,11 @@
 #ifndef NUVIO_ENGINE_MEMORY_PIECE_STORE_HPP
 #define NUVIO_ENGINE_MEMORY_PIECE_STORE_HPP
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -16,7 +18,9 @@ class MemoryPieceStore {
 public:
     class Torrent;
 
+    // Snapshots are immutable, even when a piece is rewritten or evicted.
     using Piece = std::shared_ptr<const std::vector<char>>;
+    using Sha1 = std::array<char, 20>;
 
     [[nodiscard]] std::shared_ptr<Torrent> attach(const std::string& key);
     void detach(const std::shared_ptr<Torrent>& torrent);
@@ -35,6 +39,12 @@ public:
         std::span<char> destination
     ) const;
     [[nodiscard]] Piece piece(const Torrent& torrent, std::uint32_t piece) const;
+    // Record the digest of the exact snapshot hashed by the disk backend.
+    // A concurrent write invalidates the digest and cannot mutate a snapshot.
+    void remember_sha1(Torrent& torrent, std::uint32_t piece,
+        const Piece& snapshot, std::span<const char, 20> digest);
+    [[nodiscard]] Piece verified_piece(const std::string& key, std::uint32_t piece,
+        std::span<const char, 20> expected) const;
     void erase(Torrent& torrent, std::uint32_t piece);
     void release(const std::string& key, std::uint32_t piece);
 
@@ -62,7 +72,11 @@ private:
     friend class MemoryPieceStore;
 
     std::string key_;
-    std::unordered_map<std::uint32_t, std::shared_ptr<std::vector<char>>> pieces_;
+    struct Entry {
+        std::shared_ptr<std::vector<char>> buffer;
+        std::optional<Sha1> digest;
+    };
+    std::unordered_map<std::uint32_t, Entry> pieces_;
 };
 
 }

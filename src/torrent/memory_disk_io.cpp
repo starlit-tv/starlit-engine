@@ -159,6 +159,10 @@ public:
                     static_cast<std::size_t>(torrent.files->piece_size(piece))
                 );
                 hash = lt::hasher(bytes.data(), static_cast<int>(size)).final();
+                if (size == bytes.size() && size > 0 && block_hashes.empty()) {
+                    store_->remember_sha1(*torrent.pieces, piece_number(piece), data,
+                        std::span<const char, 20>(hash.data(), 20));
+                }
             }
             if (!block_hashes.empty()) {
                 const auto size = std::min<std::size_t>(

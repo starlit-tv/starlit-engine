@@ -30,9 +30,9 @@ The `benchmark` label runs the same SHA-256-verified executables on two
 independently allocated Ubuntu 24.04 x64 runners. Native compilation and
 regression tests run once; only the measurement jobs are replicated. Each
 runner makes six fresh trials per engine per profile, exercising every
-ordering of the three engines. With both labels this yields 144 trials over
-four profiles: memory, disk, large-torrent sequential, and a constrained
-4 MiB/s link with 4 MiB pieces. Compare engines within the same runner before
+ordering of the three engines. With both labels this yields 180 trials over
+five profiles: memory, disk, small 64 KiB pieces, large-torrent sequential,
+and a constrained 4 MiB/s link with 4 MiB pieces. Compare engines within the same runner before
 comparing results across runners. The report includes CPU model, available
 CPU count, kernel, load averages, individual trial order, median, minimum,
 maximum and median absolute deviation. These characterize variation but do

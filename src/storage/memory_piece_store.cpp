@@ -1,5 +1,6 @@
 #include "storage/memory_piece_store.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace nuvio::storage {
@@ -42,15 +43,21 @@ bool MemoryPieceStore::write(
     auto entry = torrent.pieces_.find(piece);
     if (entry == torrent.pieces_.end()) {
         // Allocate before inserting so a failed allocation cannot leave a null piece.
-        entry = torrent.pieces_.emplace(piece, std::make_shared<std::vector<char>>(piece_size)).first;
+        entry = torrent.pieces_.emplace(piece, Torrent::Entry{
+            std::make_shared<std::vector<char>>(piece_size), std::nullopt
+        }).first;
         used_bytes_ += piece_size;
         ++stored_pieces_;
-    } else if (entry->second->size() != piece_size) {
+    } else if (entry->second.buffer->size() != piece_size) {
         return false;
     }
-    const auto& buffer = entry->second;
+    auto& stored = entry->second;
     if (!data.empty()) {
-        std::memcpy(buffer->data() + offset, data.data(), data.size());
+        if (stored.buffer.use_count() > 1) {
+            stored.buffer = std::make_shared<std::vector<char>>(*stored.buffer);
+        }
+        stored.digest.reset();
+        std::memcpy(stored.buffer->data() + offset, data.data(), data.size());
     }
     return true;
 }
@@ -66,7 +73,7 @@ bool MemoryPieceStore::read(
     if (found == torrent.pieces_.end()) {
         return false;
     }
-    const auto& buffer = *found->second;
+    const auto& buffer = *found->second.buffer;
     if (offset > buffer.size() || destination.size() > buffer.size() - offset) {
         return false;
     }
@@ -85,7 +92,37 @@ MemoryPieceStore::Piece MemoryPieceStore::piece(
     if (found == torrent.pieces_.end()) {
         return {};
     }
-    return found->second;
+    return found->second.buffer;
+}
+
+void MemoryPieceStore::remember_sha1(
+    Torrent& torrent, const std::uint32_t piece, const Piece& snapshot,
+    const std::span<const char, 20> digest
+) {
+    std::lock_guard lock(mutex_);
+    const auto found = torrent.pieces_.find(piece);
+    if (snapshot && found != torrent.pieces_.end() && found->second.buffer == snapshot) {
+        auto& stored = found->second.digest.emplace();
+        std::ranges::copy(digest, stored.begin());
+    }
+}
+
+MemoryPieceStore::Piece MemoryPieceStore::verified_piece(
+    const std::string& key, const std::uint32_t piece,
+    const std::span<const char, 20> expected
+) const {
+    std::lock_guard lock(mutex_);
+    const auto registered = torrents_.find(key);
+    const auto torrent = registered == torrents_.end() ? nullptr : registered->second.lock();
+    if (!torrent) {
+        return {};
+    }
+    const auto found = torrent->pieces_.find(piece);
+    if (found == torrent->pieces_.end() || !found->second.digest ||
+        !std::ranges::equal(*found->second.digest, expected)) {
+        return {};
+    }
+    return found->second.buffer;
 }
 
 void MemoryPieceStore::erase(Torrent& torrent, const std::uint32_t piece) {
@@ -119,7 +156,7 @@ void MemoryPieceStore::erase_locked(Torrent& torrent, const std::uint32_t piece)
     if (found == torrent.pieces_.end()) {
         return;
     }
-    used_bytes_ -= found->second->size();
+    used_bytes_ -= found->second.buffer->size();
     --stored_pieces_;
     torrent.pieces_.erase(found);
 }
