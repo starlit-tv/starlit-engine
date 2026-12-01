@@ -9,6 +9,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace nuvio::cache {
 
@@ -59,6 +60,9 @@ public:
     explicit VerifiedPieceCache(std::uint64_t capacity_bytes);
 
     [[nodiscard]] VerifiedPiece get(const PieceCacheKey& key);
+    // Contiguous cached successors in reverse order for a reader to pop.
+    [[nodiscard]] std::vector<VerifiedPiece> following(const PieceCacheKey& key,
+        std::uint32_t limit, std::uint64_t byte_budget);
     [[nodiscard]] bool contains(const PieceCacheKey& key) const;
     void put(PieceCacheKey key, VerifiedPiece data);
     void erase_torrent(const std::string& torrent_id);

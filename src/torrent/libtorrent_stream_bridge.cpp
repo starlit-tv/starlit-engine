@@ -663,8 +663,8 @@ struct LibtorrentStreamBridge::Impl {
             return write_verified_slice(verified, slice, route, writer);
         }
         auto waiter = std::make_shared<PieceWaiter>();
-        if (memory_store && !route.bulk) {
-            waiter->following_limit = memory_read_following_limit(route.piece_size, last_piece - piece);
+        if (!route.bulk) {
+            waiter->following_limit = verified_read_following_limit(route.piece_size, last_piece - piece);
         }
         waiter->demand_id = demand_id;
         waiter->verified_delivery = memory_store != nullptr || route.verified_only;
@@ -1050,6 +1050,12 @@ struct LibtorrentStreamBridge::Impl {
         if (auto cached = piece_cache.get(key)) {
             last_ready_pieces.insert_or_assign(command.route.torrent_id, command.piece);
             demand.needs_data = false;
+            if (command.waiter->following_limit != 0 && cached.size() < verified_read_batch_bytes) {
+                auto ready = piece_cache.following(key, command.waiter->following_limit,
+                    verified_read_batch_bytes - cached.size());
+                std::lock_guard lock(command.waiter->mutex);
+                command.waiter->following = std::move(ready);
+            }
             complete_waiter(command.waiter, std::move(cached), {});
             return;
         }

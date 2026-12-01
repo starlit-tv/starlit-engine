@@ -17,18 +17,19 @@
 
 namespace nuvio::torrent {
 
+inline constexpr std::uint32_t verified_read_batch_bytes = 1024 * 1024;
+
 // At most 1 MiB total and sixteen pieces including the current piece.
 // A batch contains ready snapshots only; a cache miss never waits on the batch.
-// Larger pieces and bulk downloads keep individual read/cursor updates.
-inline std::uint32_t memory_read_following_limit(
+// Pieces of 1 MiB or more and bulk downloads keep individual cursor updates.
+inline std::uint32_t verified_read_following_limit(
     const std::uint32_t piece_size, const std::uint32_t remaining
 ) {
-    constexpr std::uint32_t batch_bytes = 1024 * 1024;
     constexpr std::uint32_t max_pieces = 16;
-    if (piece_size == 0 || piece_size > 128 * 1024) {
+    if (piece_size == 0 || piece_size >= verified_read_batch_bytes) {
         return 0;
     }
-    return std::min(remaining, std::min(max_pieces, batch_bytes / piece_size) - 1);
+    return std::min(remaining, std::min(max_pieces, verified_read_batch_bytes / piece_size) - 1);
 }
 
 // The disk backend computed this digest over an immutable snapshot. The

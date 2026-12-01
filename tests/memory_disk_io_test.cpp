@@ -212,11 +212,14 @@ NUVIO_TEST("memory disk io retains the exact hashed snapshot of a v1 torrent") {
 }
 
 NUVIO_TEST("verified memory batches stay within their byte and range limits") {
-    using nuvio::torrent::memory_read_following_limit;
-    NUVIO_EXPECT_EQ(memory_read_following_limit(16 * 1024, 100), std::uint32_t(15));
-    NUVIO_EXPECT_EQ(memory_read_following_limit(64 * 1024, 100), std::uint32_t(15));
-    NUVIO_EXPECT_EQ(memory_read_following_limit(128 * 1024, 100), std::uint32_t(7));
-    NUVIO_EXPECT_EQ(memory_read_following_limit(64 * 1024, 2), std::uint32_t(2));
-    NUVIO_EXPECT_EQ(memory_read_following_limit(256 * 1024, 100), std::uint32_t(0));
-    NUVIO_EXPECT_EQ(memory_read_following_limit(0, 100), std::uint32_t(0));
+    using nuvio::torrent::verified_read_following_limit;
+    NUVIO_EXPECT_EQ(verified_read_following_limit(16 * 1024, 100), std::uint32_t(15));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(64 * 1024, 100), std::uint32_t(15));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(128 * 1024, 100), std::uint32_t(7));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(64 * 1024, 2), std::uint32_t(2));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(256 * 1024, 100), std::uint32_t(3));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(512 * 1024, 100), std::uint32_t(1));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(1024 * 1024, 100), std::uint32_t(0));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(4 * 1024 * 1024, 100), std::uint32_t(0));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(0, 100), std::uint32_t(0));
 }
