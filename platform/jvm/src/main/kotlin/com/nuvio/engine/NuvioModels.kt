@@ -43,6 +43,7 @@ public data class NuvioEvent(
 public enum class NuvioStreamMode(internal val nativeFlags: Int) {
     PLAYBACK(0),
     DOWNLOAD(2),
+    VERIFIED_PLAYBACK(1),
 }
 
 public data class NuvioTorrentFile(

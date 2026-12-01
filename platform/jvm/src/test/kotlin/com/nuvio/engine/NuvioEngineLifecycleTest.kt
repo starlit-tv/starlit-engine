@@ -90,6 +90,13 @@ class NuvioEngineLifecycleTest {
     }
 
     @Test
+    fun streamModeFlagsMatchNativeContract() {
+        assertEquals(0, NuvioStreamMode.PLAYBACK.nativeFlags)
+        assertEquals(1, NuvioStreamMode.VERIFIED_PLAYBACK.nativeFlags)
+        assertEquals(2, NuvioStreamMode.DOWNLOAD.nativeFlags)
+    }
+
+    @Test
     fun downloadModeIsForwardedAsNativeStreamFlags() = runTest {
         val api = FakeNuvioNativeApi()
         val engine = createEngine(api)

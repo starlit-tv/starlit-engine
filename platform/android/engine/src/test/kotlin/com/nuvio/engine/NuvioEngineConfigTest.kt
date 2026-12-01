@@ -17,6 +17,13 @@ class NuvioEngineConfigTest {
     )
 
     @Test
+    fun streamModeFlagsMatchNativeContract() {
+        assertEquals(0, NuvioStreamMode.PLAYBACK.nativeFlags)
+        assertEquals(1, NuvioStreamMode.VERIFIED_PLAYBACK.nativeFlags)
+        assertEquals(2, NuvioStreamMode.DOWNLOAD.nativeFlags)
+    }
+
+    @Test
     fun defaultConfigurationIsValid() {
         val configuration = config()
         configuration.validate()

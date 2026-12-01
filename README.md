@@ -1,25 +1,33 @@
-# Nuvio Engine
+# Starlit Engine
 
-Nuvio Engine is a cross-platform torrent streaming engine built for Nuvio.
+Starlit Engine is an experimental, standalone C++20 torrent streaming engine based on [Nuvio Engine](https://github.com/NuvioMedia/nuvio-engine). It uses the pinned libtorrent backend and preserves the upstream project history, license, third-party notices, and existing native ABI names.
 
 > [!IMPORTANT]
-> This project is under active development. It is not yet considered production-ready, and APIs or behavior may change without notice.
+> This fork is under development. It is not production-ready or integrated into Starlit applications. The upstream native and wrapper package names are retained for compatibility while the fork is evaluated.
 
-## Supported platforms
+## Capabilities
 
-- Android
-- iOS
-- macOS
-- Windows
-- Linux
+- Android, iOS, macOS, Windows, and Linux targets inherited from upstream; platform qualification is ongoing.
+- Playback-aware piece scheduling, local HTTP range streaming, file selection, and bounded disk or memory storage.
+- Stream policies: playback (default), verified playback (wait for piece hash verification), and bulk download (verified bytes, sequential consumption, no time-critical deadlines for bulk-only torrents).
+- Playback of one torrent takes priority over bulk-only transfers of other torrents.
+- Reduced idle polling and bounded slow HTTP clients.
 
-## Overview
+The current engine supports one prepared stream per torrent. Preparing another stream for the same torrent replaces the previous route. Download clients must check HTTP status, content range, expected length, and completion before treating a file as complete. No comparative performance or device qualification is claimed.
 
-Built in C++20 and powered by libtorrent, Nuvio Engine provides a shared native core for torrent playback, including playback-aware piece scheduling, file selection, caching, and local HTTP range streaming.
+### Stream policies
+
+| Mode | C flags | Android / JVM | Swift |
+| --- | --- | --- | --- |
+| Playback | `0` | `PLAYBACK` | `.playback` |
+| Verified playback | `NUVIO_ENGINE_STREAM_FLAG_VERIFIED_ONLY` | `VERIFIED_PLAYBACK` | `.verifiedPlayback` |
+| Download | `NUVIO_ENGINE_STREAM_FLAG_BULK` | `DOWNLOAD` | `.download` |
+
+Initialize every C request with `nuvio_engine_stream_request_init` before setting `flags`. Bulk mode implies verified-only delivery. The default playback mode may deliver finished blocks before their complete piece hash is verified in disk storage; use verified mode when integrity is required. Memory-only storage waits for verification.
 
 ## Development
 
-Build and run the native test suite with CMake and Ninja:
+From the repository root, use CMake 3.24+, Ninja, and a C++20 compiler. The quick development preset uses the stub protocol backend; it tests common native code, not actual torrent streaming.
 
 ```sh
 cmake --preset dev
@@ -27,6 +35,16 @@ cmake --build --preset dev
 ctest --preset dev
 ```
 
+For the actual torrent backend on Linux, also install OpenSSL development headers, Git, and standard build tools. CMake fetches the pinned Boost and libtorrent sources and applies the engine's patches.
+
+```sh
+cmake -S . -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DNUVIO_ENGINE_ENABLE_LIBTORRENT=ON -DNUVIO_ENGINE_BUILD_TESTS=ON
+cmake --build build/native --parallel 3
+ctest --test-dir build/native --output-on-failure
+```
+
+For JVM wrapper unit tests, run the Gradle wrapper in `platform/jvm`. Platform packaging and device-level streaming must be qualified separately before adoption.
+
 ## License
 
-Licensed under the [GNU General Public License v3.0 or later](LICENSE). See [Third-party notices](THIRD_PARTY_NOTICES.md) for dependency licensing.
+Derived from Nuvio Engine, licensed under the [GNU General Public License v3.0 or later](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for dependency licensing.

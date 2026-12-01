@@ -658,7 +658,7 @@ struct LibtorrentStreamBridge::Impl {
                 waiter->ready.wait_until(lock, deadline, [&] {
                     return waiter->done || token.stop_requested() ||
                         demand_state->cancelled.load() || unverified_ready() ||
-                        (route.verified_only &&
+                        ((route.verified_only || !payload_readable) &&
                             finished_count(waiter->finished_blocks) != seen_finished);
                 });
                 if (token.stop_requested() || demand_state->cancelled.load() ||
@@ -674,7 +674,7 @@ struct LibtorrentStreamBridge::Impl {
                         cursor,
                         slice.end
                     );
-                } else if (route.verified_only &&
+                } else if ((route.verified_only || !payload_readable) &&
                            finished_count(waiter->finished_blocks) != seen_finished) {
                     // Blocks of the piece are still arriving; keep waiting for
                     // the hash check instead of timing out on a large piece.

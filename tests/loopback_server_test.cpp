@@ -87,8 +87,10 @@ std::string send_request(const std::uint16_t port, const std::string& request) {
 #if defined(_WIN32)
         const auto count = recv(client, buffer.data(), static_cast<int>(buffer.size()), 0);
         if (count == SOCKET_ERROR) {
+            const auto error = WSAGetLastError();
             close_client(client);
-            throw std::runtime_error("failed to read test HTTP response");
+            throw std::runtime_error("failed to read test HTTP response: " + std::to_string(error) +
+                " after " + std::to_string(response.size()) + " bytes");
         }
 #else
         const auto count = recv(client, buffer.data(), buffer.size(), 0);
@@ -130,13 +132,16 @@ NUVIO_TEST("loopback listener serves a bounded partial response") {
         }
     );
     NUVIO_EXPECT_TRUE(server.port() > 0);
-    const auto response = send_request(
-        server.port(),
-        "GET /stream/token HTTP/1.1\r\nRange: bytes=2-5\r\n\r\n"
-    );
-    NUVIO_EXPECT_TRUE(response.find("HTTP/1.1 206 Partial Content\r\n") == 0);
-    NUVIO_EXPECT_TRUE(response.find("Content-Range: bytes 2-5/10\r\n") != std::string::npos);
-    NUVIO_EXPECT_TRUE(response.ends_with("cdef"));
+    // Repeated short responses exercise connection teardown and FIN delivery.
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        const auto response = send_request(
+            server.port(),
+            "GET /stream/token HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=2-5\r\n\r\n"
+        );
+        NUVIO_EXPECT_TRUE(response.find("HTTP/1.1 206 Partial Content\r\n") == 0);
+        NUVIO_EXPECT_TRUE(response.find("Content-Range: bytes 2-5/10\r\n") != std::string::npos);
+        NUVIO_EXPECT_TRUE(response.ends_with("cdef"));
+    }
 }
 
 NUVIO_TEST("loopback listener cancels a handler when its client disconnects") {
@@ -287,6 +292,10 @@ NUVIO_TEST("loopback listener frees the worker of a client that dribbles its req
         connect(client, reinterpret_cast<const sockaddr*>(&address), sizeof(address)),
         0
     );
+#if defined(SO_NOSIGPIPE)
+    constexpr int enabled = 1;
+    NUVIO_EXPECT_EQ(setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)), 0);
+#endif
     // One byte per second never trips the 5 s receive timeout; only the overall
     // request head deadline (10 s) can end this connection.
     const auto started = std::chrono::steady_clock::now();

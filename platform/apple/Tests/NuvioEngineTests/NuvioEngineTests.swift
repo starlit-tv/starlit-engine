@@ -126,7 +126,7 @@ final class NuvioEngineTests: XCTestCase {
             pathWasTruncated: false
         )])
 
-        let stream = try await engine.prepareStream(torrentID: torrentID, fileIndex: 0)
+        let stream = try await engine.prepareStream(torrentID: torrentID, fileIndex: 0, mode: .download)
         XCTAssertEqual(stream.torrentID, torrentID)
         XCTAssertEqual(stream.fileIndex, 0)
         XCTAssertEqual(stream.fileSize, 4)

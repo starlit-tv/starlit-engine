@@ -1724,6 +1724,8 @@ NUVIO_TEST("prepared stream URL serves verified full and partial torrent bytes")
     NUVIO_EXPECT_EQ(stats.quiesced_torrents, std::uint32_t(1));
     NUVIO_EXPECT_EQ(stats.memory_cache_used_bytes, std::uint64_t(4));
 
+    // Exercise the new bulk/verified-only route after the normal playback route.
+    stream_request.flags = NUVIO_ENGINE_STREAM_FLAG_BULK;
     std::uint64_t warm_prepare_request_id = 0;
     NUVIO_EXPECT_EQ(
         nuvio_engine_prepare_stream(engine, &stream_request, &warm_prepare_request_id),

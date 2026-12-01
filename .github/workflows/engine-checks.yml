@@ -1,0 +1,57 @@
+name: Engine checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-linux:
+    name: Linux full torrent backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Configure pinned native backend
+        run: cmake -S . -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DNUVIO_ENGINE_ENABLE_LIBTORRENT=ON -DNUVIO_ENGINE_BUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build/native --parallel 3
+      - name: Test
+        run: ctest --test-dir build/native --output-on-failure
+  windows-core:
+    name: Windows core and C ABI
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Configure
+        run: cmake -S . -B build/windows -G "Visual Studio 17 2022" -A x64 -DNUVIO_ENGINE_BUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build/windows --config Release --parallel 3
+      - name: Test
+        run: ctest --test-dir build/windows -C Release --output-on-failure
+  jvm-wrapper:
+    name: JVM wrapper unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Test Kotlin and JNA contracts
+        working-directory: platform/jvm
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          bash ../android/gradlew -p . test --no-daemon
