@@ -23,6 +23,8 @@ engine argument to run a single-engine qualification. Pass `--previous`
 with a native driver from a previous revision to rotate all three engines on
 the same host. The `benchmark-reference` pull request label enables this
 additional comparison in CI; the reference is the pull request base commit.
+If native dependency patches or CMake configuration differ, CI builds the
+reference in a separate clean checkout so it cannot inherit candidate patches.
 
 The `benchmark` label runs the same SHA-256-verified executables on two
 independently allocated Ubuntu 24.04 x64 runners. Native compilation and

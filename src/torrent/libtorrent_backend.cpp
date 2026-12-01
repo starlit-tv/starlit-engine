@@ -442,29 +442,17 @@ public:
             throw std::runtime_error("selected torrent file is unavailable");
         }
         PendingPrepare prepare{request_id, file_index, std::move(file), stream_flags};
-        const auto status = torrent->second.status(lt::status_flags_t{});
-        if (status.is_seeding) {
+        if (torrent->second.status().is_seeding) {
             queued_events_.push_back(prepared_event(torrent->second, id, prepare));
-            return;
-        }
-        std::vector<lt::download_priority_t> priorities(
-            static_cast<std::size_t>(metadata->num_files()),
-            lt::dont_download
-        );
-        priorities[static_cast<std::size_t>(file_index)] = lt::default_priority;
-        // The memory and piece-file stores need no file migration when
-        // priorities already match. Avoid an asynchronous no-op round trip
-        // only after storage initialization, retaining the normal path for
-        // changed priorities, errors, checks and conventional disk storage.
-        const auto ready = status.state == lt::torrent_status::downloading ||
-            status.state == lt::torrent_status::finished;
-        if ((memory_store_ || piece_files_) && ready && !status.errc &&
-            torrent->second.get_file_priorities() == priorities) {
-            queued_events_.push_back(activate_prepared_stream(torrent->second, id, prepare));
             return;
         }
         pending_prepares_.emplace(id, std::move(prepare));
         try {
+            std::vector<lt::download_priority_t> priorities(
+                static_cast<std::size_t>(metadata->num_files()),
+                lt::dont_download
+            );
+            priorities[static_cast<std::size_t>(file_index)] = lt::default_priority;
             torrent->second.prioritize_files(priorities);
         } catch (...) {
             pending_prepares_.erase(id);
@@ -1916,22 +1904,6 @@ private:
         return event;
     }
 
-    BackendEvent activate_prepared_stream(
-        const lt::torrent_handle& handle,
-        const std::string& id,
-        const PendingPrepare& prepare
-    ) {
-        // Apply the bounded stream schedule before enabling downloads.
-        auto event = prepared_event(handle, id, prepare);
-        handle.unset_flags(lt::torrent_flags::upload_mode);
-        request_resume_save(
-            handle,
-            lt::torrent_handle::only_if_modified |
-                lt::torrent_handle::save_info_dict
-        );
-        return event;
-    }
-
     static BackendEvent metadata_event(
         const lt::torrent_handle& handle,
         const RequestContext* const context,
@@ -2079,7 +2051,16 @@ private:
             });
         } else {
             try {
-                events.push_back(activate_prepared_stream(alert.handle, id, pending->second));
+                // Apply the bounded stream schedule before letting the peer
+                // picker download from the selected file.
+                auto event = prepared_event(alert.handle, id, pending->second);
+                alert.handle.unset_flags(lt::torrent_flags::upload_mode);
+                events.push_back(std::move(event));
+                request_resume_save(
+                    alert.handle,
+                    lt::torrent_handle::only_if_modified |
+                        lt::torrent_handle::save_info_dict
+                );
             } catch (const std::exception& error) {
                 events.push_back({
                     BackendEventType::torrent_error,
