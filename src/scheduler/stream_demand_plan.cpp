@@ -59,12 +59,16 @@ StreamDemandPlan build_stream_demand_plan(
     const auto& focused = demands.back();
     result.focused_demand_id = focused.id;
     result.cold = focused.kind == DemandKind::prefetch || focused.cold;
+    const auto small_piece_bytes = std::min(
+        window.small_piece_critical_bytes,
+        static_cast<std::uint64_t>(window.small_piece_limit) * focused.piece_size
+    );
     const auto critical_bytes = result.cold
         ? std::uint64_t{0}
-        : std::min(
-              window.critical_bytes,
-              static_cast<std::uint64_t>(window.critical_piece_limit) * focused.piece_size
-          );
+        : std::min(window.critical_bytes, std::max(
+              static_cast<std::uint64_t>(window.critical_piece_limit) * focused.piece_size,
+              small_piece_bytes
+          ));
     auto focused_schedule = build_piece_schedule({
         focused.file_offset,
         focused.file_size,
@@ -89,7 +93,11 @@ StreamDemandPlan build_stream_demand_plan(
         std::max(window.tail_bytes, focused.file_size / 64),
         focused.file_size
     );
-    if (window.tail_bytes > 0 && focused.range.start >= focused.file_size - index_bytes) {
+    // A cold verified tail probe needs the whole requested piece. Do not
+    // re-admit speculative head downloads until that blocking read is ready.
+    const bool defer_head = result.cold && focused.requires_verified;
+    if (!defer_head && window.tail_bytes > 0 &&
+        focused.range.start >= focused.file_size - index_bytes) {
         const auto head_bytes = std::min(
             critical_bytes + window.playback_bytes,
             focused.file_size

@@ -2,6 +2,7 @@
 
 #include "storage/memory_piece_store.hpp"
 #include "torrent/memory_disk_io.hpp"
+#include "torrent/verified_memory_reader.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -19,6 +20,8 @@
 #include <libtorrent/alert_types.hpp>
 #include <libtorrent/bencode.hpp>
 #include <libtorrent/create_torrent.hpp>
+#include <libtorrent/hex.hpp>
+#include <span>
 #include <libtorrent/posix_disk_io.hpp>
 #include <libtorrent/session.hpp>
 #include <libtorrent/session_params.hpp>
@@ -97,7 +100,9 @@ std::size_t regular_files(const std::filesystem::path& root) {
 
 }
 
-NUVIO_TEST("memory disk io downloads and verifies a torrent without writing payload files") {
+namespace {
+
+void check_memory_transfer(lt::create_flags_t flags, bool expect_v1_snapshot) {
     MemoryDiskIoDirectories directories;
     std::string content;
     for (int index = 0; index < 3 * piece_length + 123; ++index) {
@@ -109,7 +114,7 @@ NUVIO_TEST("memory disk io downloads and verifies a torrent without writing payl
     }
     lt::file_storage files;
     lt::add_files(files, (directories.seeder() / "payload.bin").string());
-    lt::create_torrent creator(files, piece_length);
+    lt::create_torrent creator(files, piece_length, flags);
     lt::set_piece_hashes(creator, directories.seeder().string());
     std::vector<char> encoded;
     lt::bencode(std::back_inserter(encoded), creator.generate());
@@ -141,6 +146,31 @@ NUVIO_TEST("memory disk io downloads and verifies a torrent without writing payl
     NUVIO_EXPECT_EQ(store->stored_pieces(), std::uint64_t(4));
     NUVIO_EXPECT_EQ(regular_files(directories.leecher()), std::size_t(0));
 
+    if (expect_v1_snapshot) {
+        const auto expected = metadata->hash_for_piece(lt::piece_index_t(3));
+        const auto key = lt::aux::to_hex(metadata->info_hashes().get_best());
+        const auto snapshot = store->verified_piece(key, 3,
+            std::span<const char, 20>(expected.data(), 20));
+        NUVIO_EXPECT_TRUE(snapshot != nullptr);
+        NUVIO_EXPECT_EQ(std::string(snapshot->begin(), snapshot->end()),
+            content.substr(3 * piece_length));
+    }
+
+    const auto key = lt::aux::to_hex(metadata->info_hashes().get_best());
+    const auto batch = nuvio::torrent::read_verified_memory_following(
+        store, {key, 0}, *metadata, downloading, 3);
+    if (expect_v1_snapshot) {
+        NUVIO_EXPECT_EQ(batch.size(), std::size_t(3));
+        for (std::size_t i = 0; i < batch.size(); ++i) {
+            const auto bytes = batch[i].bytes();
+            const auto piece = batch.size() - i;
+            NUVIO_EXPECT_EQ(std::string(bytes.begin(), bytes.end()),
+                content.substr(piece * piece_length, piece_length));
+        }
+    } else {
+        NUVIO_EXPECT_TRUE(batch.empty());
+    }
+
     downloading.read_piece(lt::piece_index_t(3));
     std::string last_piece;
     wait_until([&] {
@@ -157,4 +187,36 @@ NUVIO_TEST("memory disk io downloads and verifies a torrent without writing payl
         return false;
     }, "memory piece read");
     NUVIO_EXPECT_EQ(last_piece, content.substr(3 * piece_length));
+
+    if (expect_v1_snapshot) {
+        // Even if native possession has not yet been updated, missing
+        // or evicted storage must stop the batch at its first gap.
+        store->release(key, 2);
+        const auto truncated = nuvio::torrent::read_verified_memory_following(
+            store, {key, 0}, *metadata, downloading, 3);
+        NUVIO_EXPECT_EQ(truncated.size(), std::size_t(1));
+        const auto bytes = truncated.front().bytes();
+        NUVIO_EXPECT_EQ(std::string(bytes.begin(), bytes.end()),
+            content.substr(piece_length, piece_length));
+    }
+}
+
+}
+
+NUVIO_TEST("memory disk io downloads and verifies a hybrid torrent without payload files") {
+    check_memory_transfer({}, false);
+}
+
+NUVIO_TEST("memory disk io retains the exact hashed snapshot of a v1 torrent") {
+    check_memory_transfer(lt::create_torrent::v1_only, true);
+}
+
+NUVIO_TEST("verified memory batches stay within their byte and range limits") {
+    using nuvio::torrent::memory_read_following_limit;
+    NUVIO_EXPECT_EQ(memory_read_following_limit(16 * 1024, 100), std::uint32_t(7));
+    NUVIO_EXPECT_EQ(memory_read_following_limit(64 * 1024, 100), std::uint32_t(7));
+    NUVIO_EXPECT_EQ(memory_read_following_limit(128 * 1024, 100), std::uint32_t(3));
+    NUVIO_EXPECT_EQ(memory_read_following_limit(64 * 1024, 2), std::uint32_t(2));
+    NUVIO_EXPECT_EQ(memory_read_following_limit(256 * 1024, 100), std::uint32_t(0));
+    NUVIO_EXPECT_EQ(memory_read_following_limit(0, 100), std::uint32_t(0));
 }

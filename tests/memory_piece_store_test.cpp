@@ -77,6 +77,35 @@ NUVIO_TEST("memory piece store keeps a re-added torrent when the old storage det
     NUVIO_EXPECT_EQ(store.stored_pieces(), std::uint64_t(0));
 }
 
+NUVIO_TEST("memory piece store only exposes a snapshot with the expected digest") {
+    using Store = nuvio::storage::MemoryPieceStore;
+    Store store;
+    const auto torrent = store.attach("torrent");
+    const Store::Sha1 digest{'a'};
+    const Store::Sha1 wrong{'b'};
+    NUVIO_EXPECT_TRUE(store.write(*torrent, 0, 4, 0, text("abcd")));
+    const auto snapshot = store.piece(*torrent, 0);
+    NUVIO_EXPECT_TRUE(!store.verified_piece("torrent", 0, digest));
+    store.remember_sha1(*torrent, 0, snapshot, digest);
+    NUVIO_EXPECT_TRUE(!store.verified_piece("torrent", 0, wrong));
+    NUVIO_EXPECT_EQ(store.verified_piece("torrent", 0, digest), snapshot);
+    NUVIO_EXPECT_TRUE(!store.verified_piece("other", 0, digest));
+
+    // A concurrent or subsequent write must not change a held verified buffer.
+    NUVIO_EXPECT_TRUE(store.write(*torrent, 0, 4, 0, text("WXYZ")));
+    NUVIO_EXPECT_EQ(std::string(snapshot->begin(), snapshot->end()), std::string("abcd"));
+    NUVIO_EXPECT_TRUE(!store.verified_piece("torrent", 0, digest));
+    store.remember_sha1(*torrent, 0, snapshot, digest);
+    NUVIO_EXPECT_TRUE(!store.verified_piece("torrent", 0, digest));
+    const auto replacement = store.piece(*torrent, 0);
+    store.remember_sha1(*torrent, 0, replacement, wrong);
+    NUVIO_EXPECT_EQ(store.verified_piece("torrent", 0, wrong), replacement);
+    store.release("torrent", 0);
+    NUVIO_EXPECT_TRUE(!store.verified_piece("torrent", 0, wrong));
+    NUVIO_EXPECT_EQ(std::string(replacement->begin(), replacement->end()), std::string("WXYZ"));
+    NUVIO_EXPECT_EQ(store.used_bytes(), std::uint64_t(0));
+}
+
 NUVIO_TEST("memory piece store erases a failed piece and frees its bytes") {
     nuvio::storage::MemoryPieceStore store;
     const auto torrent = store.attach("torrent");

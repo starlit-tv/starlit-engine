@@ -55,6 +55,8 @@ class Fixture:
         self.workers = []
         self.bytes_sent = 0
         self.duplicate_block_bytes = 0
+        self.cancel_messages = 0
+        self.cancelled_bytes = 0
         self.sent_blocks = set()
         self.serving_peers = set()
         self.failures = []
@@ -151,6 +153,14 @@ class Fixture:
             if length > MIB:
                 raise ValueError("oversized peer message")
             request = read_exact(sock, length)
+            if request[0] == 8:
+                if len(request) != 13:
+                    raise ValueError("invalid cancel message")
+                _, _, count = struct.unpack(">III", request[1:])
+                with self.lock:
+                    self.cancel_messages += 1
+                    self.cancelled_bytes += count
+                continue
             if request[0] != 6:
                 continue
             if len(request) != 13:
@@ -200,6 +210,8 @@ class Fixture:
             return {
                 "seed_bytes": self.bytes_sent,
                 "duplicate_block_bytes": self.duplicate_block_bytes,
+                "cancel_messages": self.cancel_messages,
+                "cancelled_bytes": self.cancelled_bytes,
                 "serving_peers": len(self.serving_peers),
             }
 

@@ -120,6 +120,7 @@ jobs:
           status=0
           compare --output build/benchmark-results || status=1
           compare --storage disk --output build/benchmark-disk || status=1
+          compare --piece-kib 64 --output build/benchmark-small-pieces || status=1
           compare --peer-count 2 --piece-kib 1024 --size-mib 384 --sample-mib 16 --long-read-mib 300 --rate-mib 32 --output build/benchmark-stress || status=1
           compare --peer-count 2 --piece-kib 4096 --size-mib 64 --sample-mib 4 --rate-mib 4 --output build/benchmark-slow-link || status=1
           exit "$status"
@@ -131,6 +132,7 @@ jobs:
           path: |
             build/benchmark-results/results.json
             build/benchmark-disk/results.json
+            build/benchmark-small-pieces/results.json
             build/benchmark-stress/results.json
             build/benchmark-slow-link/results.json
           if-no-files-found: error

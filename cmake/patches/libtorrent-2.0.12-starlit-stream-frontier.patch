@@ -1,0 +1,67 @@
+diff --git a/include/libtorrent/torrent_handle.hpp b/include/libtorrent/torrent_handle.hpp
+--- a/include/libtorrent/torrent_handle.hpp
++++ b/include/libtorrent/torrent_handle.hpp
+@@ -404,0 +405,4 @@
++		// Starlit streaming: preserve still-wanted queued requests when a
++		// continuing reader opens a new time-critical frontier.
++		static constexpr deadline_flags_t starlit_keep_wanted_requests = 1_bit;
++
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -5175 +5175 @@
+-		if (!has_picker()) return;
++		if (!has_picker() || m_time_critical_pieces.empty()) return;
+@@ -5179,0 +5180,12 @@
++
++		// This callback is deferred. If the frontier has advanced by the
++		// time it executes, consult the current earliest deadline. A warm
++		// reader must not discard blocks from the remaining wanted window.
++		bool const starlit_preserve_wanted = bool(m_time_critical_pieces.front().flags
++			& torrent_handle::starlit_keep_wanted_requests);
++		auto const should_cancel = [&](piece_index_t const piece)
++		{
++			if (time_critical.count(piece)) return false;
++			return !starlit_preserve_wanted
++				|| m_picker->piece_priority(piece) == dont_download;
++		};
+@@ -5192 +5204 @@
+-				if (time_critical.count(k.block.piece_index)) continue;
++				if (!should_cancel(k.block.piece_index)) continue;
+@@ -5202 +5214 @@
+-				if (time_critical.count(k.block.piece_index)) continue;
++				if (!should_cancel(k.block.piece_index)) continue;
+diff --git a/src/piece_picker.cpp b/src/piece_picker.cpp
+--- a/src/piece_picker.cpp
++++ b/src/piece_picker.cpp
+@@ -2049,4 +2049,20 @@
+-		for (auto nuvio_top = m_pieces.begin();
+-			nuvio_top != m_pieces.end() && piece_priority(*nuvio_top) == top_priority; ++nuvio_top)
+-		{
+-			if (!is_piece_free(*nuvio_top, pieces)) continue;
++		auto const nuvio_top_end = std::find_if(m_pieces.begin(), m_pieces.end()
++			, [this](piece_index_t p) { return piece_priority(p) != top_priority; });
++		// The priority bucket is ordered by the picker, not by file offset.
++		// In sequential mode, prefer the earliest urgent piece, including
++		// its remaining partial blocks, rather than filling later pieces.
++		std::vector<piece_index_t> starlit_sequential_top;
++		if ((options & sequential) && std::distance(m_pieces.begin(), nuvio_top_end) > 1)
++		{
++			starlit_sequential_top.assign(m_pieces.begin(), nuvio_top_end);
++			std::sort(starlit_sequential_top.begin(), starlit_sequential_top.end());
++			if (options & reverse)
++				std::reverse(starlit_sequential_top.begin(), starlit_sequential_top.end());
++		}
++		std::size_t nuvio_top_index = 0;
++		for (auto nuvio_top = m_pieces.begin(); nuvio_top != nuvio_top_end;
++			++nuvio_top, ++nuvio_top_index)
++		{
++			auto const piece = starlit_sequential_top.empty()
++				? *nuvio_top : starlit_sequential_top[nuvio_top_index];
++			if (!is_piece_free(piece, pieces)) continue;
+@@ -2054 +2070 @@
+-			num_blocks = add_blocks(*nuvio_top, pieces
++			num_blocks = add_blocks(piece, pieces
+@@ -2059 +2075 @@
+-			ignored_pieces.push_back(*nuvio_top);
++			ignored_pieces.push_back(piece);

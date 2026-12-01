@@ -30,9 +30,9 @@ The `benchmark` label runs the same SHA-256-verified executables on two
 independently allocated Ubuntu 24.04 x64 runners. Native compilation and
 regression tests run once; only the measurement jobs are replicated. Each
 runner makes six fresh trials per engine per profile, exercising every
-ordering of the three engines. With both labels this yields 144 trials over
-four profiles: memory, disk, large-torrent sequential, and a constrained
-4 MiB/s link with 4 MiB pieces. Compare engines within the same runner before
+ordering of the three engines. With both labels this yields 180 trials over
+five profiles: memory, disk, small 64 KiB pieces, large-torrent sequential,
+and a constrained 4 MiB/s link with 4 MiB pieces. Compare engines within the same runner before
 comparing results across runners. The report includes CPU model, available
 CPU count, kernel, load averages, individual trial order, median, minimum,
 maximum and median absolute deviation. These characterize variation but do
@@ -87,8 +87,14 @@ does not prove receiver-side receipt or hash verification. The report
 also records bytes sent by seeds during each range, including repeated
 identical block transfers. Repeated
 transfers include legitimate re-fetches after eviction as well as duplicate
-peer requests; this counter does not distinguish their causes. Inter-read
-gaps of at least 50 ms are also counted and summed. These are HTTP delivery
+peer requests; this counter does not distinguish their causes. The seed also
+counts received cancel messages and the requested lengths they reference.
+The controlled seed processes messages serially, so a cancel can arrive after
+its payload has already been sent; cancelled bytes are not a measure of
+bandwidth saved. Inter-read
+gaps of at least 50 ms are also counted and summed. Each range records the
+file offset of its longest gap and up to ten worst gaps at or above 50 ms,
+to distinguish interruptions near seek transitions from those later in a stream. These are HTTP delivery
 gaps (including client and host scheduling), not measured player stalls.
 For runtime tuning, compare the initial range, distant seek and repeated range
 together; a faster first byte alone does not demonstrate improved delivery.

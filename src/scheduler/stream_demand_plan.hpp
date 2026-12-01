@@ -48,6 +48,7 @@ struct StreamDemand {
     http::ByteRange range;
     DemandKind kind = DemandKind::reader;
     bool cold = false;
+    bool requires_verified = false;
 };
 
 struct StreamWindow {
@@ -56,6 +57,10 @@ struct StreamWindow {
     std::uint64_t playback_bytes;
     std::uint64_t readahead_bytes;
     std::uint64_t tail_bytes;
+    // Small pieces need enough contiguous urgent bytes to keep the peer
+    // pipeline occupied, but the number of deadlines must remain bounded.
+    std::uint64_t small_piece_critical_bytes = 0;
+    std::uint32_t small_piece_limit = 0;
 };
 
 struct StreamDemandPlan {
