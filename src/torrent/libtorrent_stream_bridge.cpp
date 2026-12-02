@@ -71,6 +71,7 @@ constexpr std::uint64_t retention_hysteresis_bytes = 32 * 1024 * 1024;
 constexpr std::uint64_t free_space_reserve_bytes = 512 * 1024 * 1024;
 constexpr std::size_t maximum_evictions_per_check = 1024;
 constexpr std::chrono::seconds retention_check_interval{2};
+constexpr std::chrono::milliseconds memory_retention_check_interval{250};
 // A playback reader that has been served no bytes for this long (while its data
 // is available) is paused, not starved, and no longer throttles bulk downloads.
 constexpr std::chrono::seconds playback_idle_after{10};
@@ -357,7 +358,6 @@ struct LibtorrentStreamBridge::Impl {
         std::vector<EvictedPiece> evicted;
         std::chrono::steady_clock::time_point next_save_request{};
         bool release_supported = true;
-        std::string memory_key;
     };
 
     struct DemandGuard {
@@ -1270,6 +1270,11 @@ struct LibtorrentStreamBridge::Impl {
                         return;
                     }
                 }
+                // A completion queued before eviction can arrive afterwards.
+                // Only request a native read if the piece is still available.
+                if (!alert.handle.have_piece(alert.piece_index)) {
+                    return;
+                }
             }
             alert.handle.read_piece(alert.piece_index);
             requested_reads.try_emplace(key, std::chrono::steady_clock::now());
@@ -1564,19 +1569,22 @@ struct LibtorrentStreamBridge::Impl {
     void deliver_verified_piece(const PieceKey& key, cache::VerifiedPiece data) {
         requested_reads.erase(key);
         partial_blocks.erase(key);
-        last_ready_pieces.insert_or_assign(key.torrent_id, key.piece);
-        piece_cache.put(key, data);
         const auto found = piece_waiters.find(key);
         if (found == piece_waiters.end()) {
             return;
         }
+        bool delivered = false;
         for (const auto& waiter : found->second) {
-            complete_waiter(waiter, data, {});
+            delivered = complete_waiter(waiter, data, {}) || delivered;
         }
         piece_waiters.erase(found);
+        if (delivered) {
+            last_ready_pieces.insert_or_assign(key.torrent_id, key.piece);
+            piece_cache.put(key, std::move(data));
+        }
     }
 
-    static void complete_waiter(
+    static bool complete_waiter(
         const std::shared_ptr<PieceWaiter>& waiter,
         cache::VerifiedPiece data,
         std::string error
@@ -1584,13 +1592,14 @@ struct LibtorrentStreamBridge::Impl {
         {
             std::lock_guard lock(waiter->mutex);
             if (waiter->cancelled || waiter->done) {
-                return;
+                return false;
             }
             waiter->data = std::move(data);
             waiter->error = std::move(error);
             waiter->done = true;
         }
         waiter->ready.notify_all();
+        return true;
     }
 
     void fail_piece(const PieceKey& key, const std::string& error) {
@@ -1836,7 +1845,6 @@ struct LibtorrentStreamBridge::Impl {
             state.save_path = std::filesystem::path(
                 route.handle.status(lt::torrent_handle::query_save_path).save_path
             );
-            state.memory_key = lt::aux::to_hex(route.handle.info_hashes().get_best());
             found = retention.emplace(route.torrent_id, std::move(state)).first;
         }
         return found->second;
@@ -1958,9 +1966,10 @@ struct LibtorrentStreamBridge::Impl {
         if (now < next_retention_check) {
             return;
         }
-        next_retention_check = now + retention_check_interval;
-        // Skip scans while resident payload fits. Keep the established
-        // cadence to avoid competing with urgent streaming work.
+        next_retention_check = now + (memory_store
+            ? memory_retention_check_interval : retention_check_interval);
+        // Memory has no resume/fsync dependency. Check its resident byte
+        // counter more often, but scan only when the configured budget is exceeded.
         if (memory_store &&
             memory_store->used_bytes() <= std::max(disk_capacity, minimum_retention_budget())) {
             return;
@@ -2084,9 +2093,13 @@ struct LibtorrentStreamBridge::Impl {
         indices.reserve(evictions.size());
         for (const auto piece : evictions) {
             indices.emplace_back(static_cast<int>(piece));
-            state.evicted.push_back({piece, now, memory_store != nullptr});
+            if (!memory_store) {
+                state.evicted.push_back({piece, now, false});
+            }
         }
-        route.handle.nuvio_evict_pieces(indices);
+        // MemoryDiskIo removes storage in the same native session operation
+        // that forgets possession. Disk storage keeps its resume/grace barrier.
+        route.handle.nuvio_evict_pieces(indices, memory_store != nullptr);
         if (memory_store) {
             return;
         }
@@ -2166,10 +2179,6 @@ struct LibtorrentStreamBridge::Impl {
                 continue;
             }
             if (!state.release_supported) {
-                continue;
-            }
-            if (memory_store) {
-                memory_store->release(state.memory_key, evicted.piece);
                 continue;
             }
             if (piece_files) {

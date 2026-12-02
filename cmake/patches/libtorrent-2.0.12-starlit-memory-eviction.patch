@@ -1,0 +1,51 @@
+diff --git a/include/libtorrent/torrent.hpp b/include/libtorrent/torrent.hpp
+index 539c34e..b17d7f8 100644
+--- a/include/libtorrent/torrent.hpp
++++ b/include/libtorrent/torrent.hpp
+@@ -651,1 +651,1 @@
+-		void nuvio_evict_pieces(std::vector<piece_index_t> const& pieces);
++		void nuvio_evict_pieces(std::vector<piece_index_t> const& pieces, bool starlit_release_memory);
+diff --git a/include/libtorrent/torrent_handle.hpp b/include/libtorrent/torrent_handle.hpp
+index 63f058c..9c342c4 100644
+--- a/include/libtorrent/torrent_handle.hpp
++++ b/include/libtorrent/torrent_handle.hpp
+@@ -433,1 +433,3 @@
+-		void nuvio_evict_pieces(std::vector<piece_index_t> const& pieces) const;
++		// Release synchronously only with the engine's memory disk implementation.
++		void nuvio_evict_pieces(std::vector<piece_index_t> const& pieces
++			, bool starlit_release_memory = false) const;
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index 8ee058d..f40e2c9 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -5441,1 +5441,2 @@
+-	void torrent::nuvio_evict_pieces(std::vector<piece_index_t> const& pieces)
++	void torrent::nuvio_evict_pieces(std::vector<piece_index_t> const& pieces
++		, bool starlit_release_memory)
+@@ -5449,0 +5451,9 @@
++		// MemoryDiskIo clears synchronously on this same session thread. No
++		// new peer write can race a delayed external storage release. This is
++		// intentionally not used with asynchronous physical disk storage.
++		auto const release_memory = [&](piece_index_t const piece)
++		{
++			if (starlit_release_memory)
++				m_ses.disk_thread().async_clear_piece(m_storage, piece
++					, [](piece_index_t) {});
++		};
+@@ -5466,0 +5477,1 @@
++				release_memory(piece);
+@@ -5476,0 +5488,1 @@
++			release_memory(piece);
+@@ -5479,0 +5492,1 @@
++		if (starlit_release_memory) m_ses.deferred_submit_jobs();
+diff --git a/src/torrent_handle.cpp b/src/torrent_handle.cpp
+index eb07afa..9470544 100644
+--- a/src/torrent_handle.cpp
++++ b/src/torrent_handle.cpp
+@@ -954,1 +954,2 @@
+-	void torrent_handle::nuvio_evict_pieces(std::vector<piece_index_t> const& pieces) const
++	void torrent_handle::nuvio_evict_pieces(std::vector<piece_index_t> const& pieces
++		, bool starlit_release_memory) const
+@@ -956,1 +957,1 @@
+-		async_call(&torrent::nuvio_evict_pieces, pieces);
++		async_call(&torrent::nuvio_evict_pieces, pieces, starlit_release_memory);
