@@ -1,8 +1,16 @@
 pluginManagement {
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == "org.jetbrains.kotlin.jvm") {
+                useModule("org.jetbrains.kotlin:kotlin-gradle-plugin:${requested.version}")
+            }
+        }
+    }
     repositories {
-        // The JVM Kotlin plugin marker, implementation and BOM are all on
-        // Maven Central. Avoid the redundant Plugin Portal redirect path.
         mavenCentral()
+        // Alternate official Central endpoint, not a third-party mirror.
+        maven("https://repo1.maven.org/maven2/")
+        gradlePluginPortal()
     }
 }
 
@@ -10,6 +18,7 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         mavenCentral()
+        maven("https://repo1.maven.org/maven2/")
     }
 }
 
