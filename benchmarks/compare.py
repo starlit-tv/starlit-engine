@@ -275,9 +275,12 @@ def trial(engine, binary, root, args):
             if args.long_read_mib:
                 stage = "long"
                 rows.append(read_range(url, fixture, 0, args.long_read_mib * MIB, stage))
+            elapsed = time.perf_counter() - start
             if fixture.bytes_sent < count:
                 raise RuntimeError("no real BitTorrent peer transfer")
             return {"engine": engine, "ok": True, "ready_ms": ready_ms, "ranges": rows,
+                    "workload_elapsed_ms": elapsed * 1000,
+                    "workload_mib_per_s": sum(row["bytes"] for row in rows) / MIB / max(elapsed, 1e-6),
                     "launch_to_first_byte_ms": rows[0]["launch_to_first_byte_ms"],
                     **fixture.startup_stats(start), **fixture.transfer_stats(), **resources.finish()}
         except Exception as error:

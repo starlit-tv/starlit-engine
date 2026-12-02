@@ -7,7 +7,8 @@ import statistics
 import time
 
 TRIAL_METRICS = (
-    "ready_ms", "launch_to_first_byte_ms", "peak_sampled_rss_mib",
+    "ready_ms", "launch_to_first_byte_ms", "workload_elapsed_ms", "workload_mib_per_s",
+    "peak_sampled_rss_mib",
     "cpu_seconds", "seed_bytes", "duplicate_block_bytes", "serving_peers",
     "cancel_messages", "cancelled_bytes", "cancelled_pending_bytes",
     "launch_to_first_announce_ms", "launch_to_first_handshake_ms",

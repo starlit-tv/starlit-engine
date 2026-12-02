@@ -99,7 +99,7 @@ jobs:
     needs: [native-linux, upstream-baseline]
     if: contains(github.event.pull_request.labels.*.name, 'benchmark')
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -131,7 +131,7 @@ jobs:
           cd ../..
           python -B -m unittest discover -s benchmarks
       - name: Run balanced comparisons
-        timeout-minutes: 22
+        timeout-minutes: 27
         env:
           REPLICA: ${{ matrix.replica }}
         run: |
@@ -158,6 +158,9 @@ jobs:
           if [[ -x "$programs/previous" ]]; then repeat=4; fi
           compare --peer-mode cancel-aware --peer-count 2 --piece-kib 4096 --size-mib 64 --sample-mib 4 --rate-mib 4 --output build/benchmark-cancellable || status=1
           compare --peer-mode cancel-aware --torrserver-verified --peer-count 2 --piece-kib 4096 --size-mib 64 --sample-mib 4 --rate-mib 4 --output build/benchmark-verified || status=1
+          # Isolate verification policy on the original normal and large-piece workloads too.
+          compare --torrserver-verified --output build/benchmark-verified-normal || status=1
+          compare --torrserver-verified --peer-count 2 --piece-kib 1024 --size-mib 384 --sample-mib 16 --long-read-mib 300 --rate-mib 32 --output build/benchmark-verified-large || status=1
           exit "$status"
       - name: Upload every measured trial
         if: always()
@@ -172,6 +175,8 @@ jobs:
             build/benchmark-slow-link/results.json
             build/benchmark-cancellable/results.json
             build/benchmark-verified/results.json
+            build/benchmark-verified-normal/results.json
+            build/benchmark-verified-large/results.json
           if-no-files-found: error
   windows-core:
     name: Windows core and C ABI
