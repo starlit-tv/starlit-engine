@@ -102,6 +102,55 @@ std::size_t regular_files(const std::filesystem::path& root) {
 
 namespace {
 
+std::string read_piece_bytes(lt::session& session, const lt::torrent_handle& handle,
+    const lt::piece_index_t piece) {
+    handle.read_piece(piece);
+    std::string result;
+    wait_until([&] {
+        std::vector<lt::alert*> alerts;
+        session.pop_alerts(&alerts);
+        for (auto* alert : alerts) {
+            const auto* read = lt::alert_cast<lt::read_piece_alert>(alert);
+            if (read && read->piece == piece) {
+                if (read->error) {
+                    throw std::runtime_error(read->error.message());
+                }
+                result.assign(read->buffer.get(), static_cast<std::size_t>(read->size));
+                return true;
+            }
+        }
+        return false;
+    }, "verified piece read");
+    return result;
+}
+
+void check_eviction_and_restore(lt::session& session, const lt::torrent_handle& handle,
+    const std::shared_ptr<nuvio::storage::MemoryPieceStore>& store,
+    const std::string& content, const nuvio::cache::VerifiedPiece& held) {
+    const auto evicted = lt::piece_index_t(1);
+    const auto before_eviction = store->used_bytes();
+    handle.nuvio_evict_pieces({evicted}, true);
+    wait_until([&] {
+        return !handle.have_piece(evicted) &&
+            store->used_bytes() == before_eviction - static_cast<std::uint64_t>(piece_length);
+    }, "memory eviction to clear possession and storage");
+    NUVIO_EXPECT_EQ(store->stored_pieces(), std::uint64_t(3));
+    if (held) {
+        const auto bytes = held.bytes();
+        NUVIO_EXPECT_EQ(std::string(bytes.begin(), bytes.end()),
+            content.substr(piece_length, piece_length));
+    }
+    handle.piece_priority(evicted, lt::default_priority);
+    handle.add_piece(evicted, std::vector<char>(content.begin() + piece_length,
+        content.begin() + 2 * piece_length));
+    wait_until([&] {
+        return handle.have_piece(evicted) && store->used_bytes() == before_eviction;
+    }, "evicted memory piece to be verified again");
+    NUVIO_EXPECT_EQ(store->stored_pieces(), std::uint64_t(4));
+    NUVIO_EXPECT_EQ(read_piece_bytes(session, handle, evicted),
+        content.substr(piece_length, piece_length));
+}
+
 void check_memory_transfer(lt::create_flags_t flags, bool expect_v1_snapshot) {
     MemoryDiskIoDirectories directories;
     std::string content;
@@ -171,22 +220,11 @@ void check_memory_transfer(lt::create_flags_t flags, bool expect_v1_snapshot) {
         NUVIO_EXPECT_TRUE(batch.empty());
     }
 
-    downloading.read_piece(lt::piece_index_t(3));
-    std::string last_piece;
-    wait_until([&] {
-        std::vector<lt::alert*> alerts;
-        leecher.pop_alerts(&alerts);
-        for (auto* alert : alerts) {
-            if (const auto* read = lt::alert_cast<lt::read_piece_alert>(alert)) {
-                if (!read->error) {
-                    last_piece.assign(read->buffer.get(), static_cast<std::size_t>(read->size));
-                }
-                return true;
-            }
-        }
-        return false;
-    }, "memory piece read");
-    NUVIO_EXPECT_EQ(last_piece, content.substr(3 * piece_length));
+    NUVIO_EXPECT_EQ(read_piece_bytes(leecher, downloading, lt::piece_index_t(3)),
+        content.substr(3 * piece_length));
+    check_eviction_and_restore(leecher, downloading, store, content,
+        expect_v1_snapshot ? batch.back() : nuvio::cache::VerifiedPiece{});
+    NUVIO_EXPECT_EQ(regular_files(directories.leecher()), std::size_t(0));
 
     if (expect_v1_snapshot) {
         // Even if native possession has not yet been updated, missing
@@ -212,11 +250,14 @@ NUVIO_TEST("memory disk io retains the exact hashed snapshot of a v1 torrent") {
 }
 
 NUVIO_TEST("verified memory batches stay within their byte and range limits") {
-    using nuvio::torrent::memory_read_following_limit;
-    NUVIO_EXPECT_EQ(memory_read_following_limit(16 * 1024, 100), std::uint32_t(7));
-    NUVIO_EXPECT_EQ(memory_read_following_limit(64 * 1024, 100), std::uint32_t(7));
-    NUVIO_EXPECT_EQ(memory_read_following_limit(128 * 1024, 100), std::uint32_t(3));
-    NUVIO_EXPECT_EQ(memory_read_following_limit(64 * 1024, 2), std::uint32_t(2));
-    NUVIO_EXPECT_EQ(memory_read_following_limit(256 * 1024, 100), std::uint32_t(0));
-    NUVIO_EXPECT_EQ(memory_read_following_limit(0, 100), std::uint32_t(0));
+    using nuvio::torrent::verified_read_following_limit;
+    NUVIO_EXPECT_EQ(verified_read_following_limit(16 * 1024, 100), std::uint32_t(15));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(64 * 1024, 100), std::uint32_t(15));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(128 * 1024, 100), std::uint32_t(7));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(64 * 1024, 2), std::uint32_t(2));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(256 * 1024, 100), std::uint32_t(3));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(512 * 1024, 100), std::uint32_t(1));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(1024 * 1024, 100), std::uint32_t(0));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(4 * 1024 * 1024, 100), std::uint32_t(0));
+    NUVIO_EXPECT_EQ(verified_read_following_limit(0, 100), std::uint32_t(0));
 }

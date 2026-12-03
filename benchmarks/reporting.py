@@ -7,9 +7,10 @@ import statistics
 import time
 
 TRIAL_METRICS = (
-    "ready_ms", "launch_to_first_byte_ms", "peak_sampled_rss_mib",
+    "ready_ms", "launch_to_first_byte_ms", "workload_elapsed_ms", "workload_mib_per_s",
+    "peak_sampled_rss_mib",
     "cpu_seconds", "seed_bytes", "duplicate_block_bytes", "serving_peers",
-    "cancel_messages", "cancelled_bytes",
+    "cancel_messages", "cancelled_bytes", "cancelled_pending_bytes",
     "launch_to_first_announce_ms", "launch_to_first_handshake_ms",
     "launch_to_first_request_ms", "launch_to_first_block_sent_ms",
     "launch_to_head_piece_sent_ms",
@@ -17,7 +18,7 @@ TRIAL_METRICS = (
 RANGE_METRICS = (
     "first_byte_ms", "elapsed_ms", "mib_per_s", "max_gap_ms",
     "stalls_over_50_ms", "stalled_ms", "seed_bytes", "duplicate_block_bytes",
-    "cancel_messages", "cancelled_bytes",
+    "cancel_messages", "cancelled_bytes", "cancelled_pending_bytes",
 )
 
 
@@ -25,6 +26,11 @@ def round_order(engines, index):
     # All six orderings occur once every six rounds with three engines.
     # This balances position and carry-over effects, not only first place.
     names = tuple(engines)
+    if len(names) == 4:
+        # Four-engine Williams design: each engine occurs in every position
+        # and precedes every other engine exactly once per four rounds.
+        offsets = (0, 1, 3, 2)
+        return tuple(names[(offset + index) % 4] for offset in offsets)
     rotations = [names[i:] + names[:i] for i in range(len(names))]
     orders = rotations + [order for order in itertools.permutations(names) if order not in rotations]
     return orders[index % len(orders)]

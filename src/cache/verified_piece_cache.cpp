@@ -1,5 +1,6 @@
 #include "cache/verified_piece_cache.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -27,6 +28,27 @@ VerifiedPiece VerifiedPieceCache::get(const PieceCacheKey& key) {
     recency_.splice(recency_.begin(), recency_, found->second.recency);
     increment(hits_);
     return found->second.data;
+}
+
+std::vector<VerifiedPiece> VerifiedPieceCache::following(
+    const PieceCacheKey& key, const std::uint32_t limit, std::uint64_t byte_budget
+) {
+    std::vector<VerifiedPiece> result;
+    auto next = key;
+    for (std::uint32_t i = 0; i < limit; ++i) {
+        if (next.piece == std::numeric_limits<std::uint32_t>::max()) {
+            break;
+        }
+        ++next.piece;
+        const auto found = entries_.find(next);
+        if (found == entries_.end() || found->second.data.size() > byte_budget) {
+            break;
+        }
+        result.push_back(get(next));
+        byte_budget -= result.back().size();
+    }
+    std::ranges::reverse(result);
+    return result;
 }
 
 bool VerifiedPieceCache::contains(const PieceCacheKey& key) const {

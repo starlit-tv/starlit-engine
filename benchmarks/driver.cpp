@@ -63,7 +63,14 @@ std::string prepare(nuvio_engine* engine, const std::string& path, uint32_t flag
     nuvio_engine_stream_request_init(&stream);
     stream.torrent_id = metadata.torrent_id;
     stream.file_index = 0;
+#ifdef STARLIT_BENCHMARK_UPSTREAM
+    // Nuvio 0.1.7 exposes only its original playback policy.
+    if (flags != 0) {
+        throw std::invalid_argument("upstream supports playback only");
+    }
+#else
     stream.flags = flags;
+#endif
     require_ok(nuvio_engine_prepare_stream(engine, &stream, &request));
     return await_event(engine, NUVIO_ENGINE_EVENT_STREAM_PREPARED, request).stream_url;
 }
@@ -101,8 +108,15 @@ int main(int argc, char** argv) {
         nuvio_engine* raw = nullptr;
         require_ok(nuvio_engine_create(&config, &raw));
         std::unique_ptr<nuvio_engine, decltype(&nuvio_engine_destroy)> engine(raw, nuvio_engine_destroy);
+#ifdef STARLIT_BENCHMARK_UPSTREAM
+        if (mode != "playback") {
+            throw std::invalid_argument("upstream supports playback only");
+        }
+        constexpr uint32_t flags = 0;
+#else
         const uint32_t flags = mode == "download" ? NUVIO_ENGINE_STREAM_FLAG_BULK :
             mode == "verified" ? NUVIO_ENGINE_STREAM_FLAG_VERIFIED_ONLY : 0U;
+#endif
         std::cout << "READY " << prepare(engine.get(), argv[1], flags) << std::endl;
         std::string stop;
         std::getline(std::cin, stop);

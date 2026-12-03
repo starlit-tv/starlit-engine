@@ -45,6 +45,10 @@ public:
         const Piece& snapshot, std::span<const char, 20> digest);
     [[nodiscard]] Piece verified_piece(const std::string& key, std::uint32_t piece,
         std::span<const char, 20> expected) const;
+    // Retain a contiguous run of immutable snapshots in one lock acquisition.
+    // Stop at the first missing or mismatched digest.
+    [[nodiscard]] std::vector<Piece> verified_run(const std::string& key,
+        std::uint32_t first, std::span<const Sha1> expected) const;
     void erase(Torrent& torrent, std::uint32_t piece);
     void release(const std::string& key, std::uint32_t piece);
 

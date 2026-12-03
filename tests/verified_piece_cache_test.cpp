@@ -77,3 +77,22 @@ NUVIO_TEST("verified reads stay available when the cache is disabled") {
     NUVIO_EXPECT_EQ(reader.size(), std::size_t(4));
     NUVIO_EXPECT_EQ(cache.stats().used_bytes, std::uint64_t(0));
 }
+
+NUVIO_TEST("verified cache batches only consecutive immutable snapshots within the budget") {
+    nuvio::cache::VerifiedPieceCache cache(20);
+    cache.put({"torrent", 0}, bytes("aaaa"));
+    cache.put({"torrent", 1}, bytes("bbbb"));
+    cache.put({"torrent", 2}, bytes("cccc"));
+    cache.put({"torrent", 4}, bytes("eeee"));
+    cache.put({"other", 3}, bytes("dddd"));
+    auto run = cache.following({"torrent", 0}, 4, 20);
+    NUVIO_EXPECT_EQ(run.size(), std::size_t(2));
+    NUVIO_EXPECT_EQ(std::string(run.back().bytes().begin(), run.back().bytes().end()), std::string("bbbb"));
+    NUVIO_EXPECT_EQ(std::string(run.front().bytes().begin(), run.front().bytes().end()), std::string("cccc"));
+    NUVIO_EXPECT_EQ(cache.following({"torrent", 0}, 4, 4).size(), std::size_t(1));
+    NUVIO_EXPECT_EQ(cache.following({"torrent", 0}, 1, 20).size(), std::size_t(1));
+    NUVIO_EXPECT_TRUE(cache.following({"torrent", 0}, 4, 3).empty());
+    cache.erase_torrent("torrent");
+    NUVIO_EXPECT_TRUE(cache.following({"torrent", 0}, 4, 20).empty());
+    NUVIO_EXPECT_EQ(std::string(run.back().bytes().begin(), run.back().bytes().end()), std::string("bbbb"));
+}

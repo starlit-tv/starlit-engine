@@ -20,19 +20,33 @@ python -B benchmarks/compare.py --baseline /path/to/TorrServer --candidate build
 On Windows use the appropriate executable paths. Process RSS and CPU measurements use `/proc` on Linux or the optional
 `psutil` package on other platforms. Omit either
 engine argument to run a single-engine qualification. Pass `--previous`
-with a native driver from a previous revision to rotate all three engines on
-the same host. The `benchmark-reference` pull request label enables this
+with a native driver from a previous revision to include it on the same host. The `benchmark-reference` pull request label enables this
 additional comparison in CI; the reference is the pull request base commit.
 If native dependency patches or CMake configuration differ, CI builds the
 reference in a separate clean checkout so it cannot inherit candidate patches.
+
+The `benchmark` label builds an original, unmodified Nuvio Engine 0.1.7
+at `371c9fa4f57cd8f025f3fec69d609fb44fee41c6` in an isolated checkout
+with its own pinned dependencies and patches. Only a playback driver is
+adapted to its original ABI. Use `--upstream` to include this executable
+in local comparisons. On Linux, build the pinned upstream driver with
+`bash scripts/build-benchmark-upstream.sh` and pass
+`--upstream build/benchmark-upstream/programs/upstream`. The original engine
+and Starlit may differ in
+when they deliver verified data; byte-exact ranges alone do not prove
+that all engines provide equivalent pre-delivery integrity.
 
 The `benchmark` label runs the same SHA-256-verified executables on two
 independently allocated Ubuntu 24.04 x64 runners. Native compilation and
 regression tests run once; only the measurement jobs are replicated. Each
 runner makes six fresh trials per engine per profile, exercising every
-ordering of the three engines. With both labels this yields 180 trials over
-five profiles: memory, disk, small 64 KiB pieces, large-torrent sequential,
-and a constrained 4 MiB/s link with 4 MiB pieces. Compare engines within the same runner before
+ordering of three engines. With `benchmark-reference`, a four-engine
+Williams design balances each engine's position and preceding engine
+across eight fresh trials per engine per runner and profile. This yields
+320 trials over five profiles: memory, disk, small 64 KiB pieces, large-torrent sequential,
+and a constrained 4 MiB/s link with 4 MiB pieces. Two additional slow-link diagnostics use `--peer-mode cancel-aware` to process incoming cancellation messages concurrently with sends. The original FIFO peer remains the default; it records cancellation but serves queued blocks before reading subsequent messages. The second diagnostic also passes `--torrserver-verified` to disable TorrServer's responsive reader. Both options are reported in JSON, including pending bytes cancelled before transmission. Two further diagnostics disable TorrServer responsive delivery on the unchanged normal and large-piece FIFO workloads, isolating the verification policy. With `benchmark-reference`, the four diagnostic profiles add 128 trials (448 total). Interpret them separately from the original five profiles.
+
+Compare engines within the same runner before
 comparing results across runners. The report includes CPU model, available
 CPU count, kernel, load averages, individual trial order, median, minimum,
 maximum and median absolute deviation. These characterize variation but do
@@ -80,7 +94,7 @@ Peak RSS is
 sampled every 50 ms; CPU excludes the peer and benchmark client processes.
 Startup is process launch to stream URL availability, not first frame.
 The report records actual elapsed launch-to-first-byte latency, including
-the interval between URL readiness and the HTTP request. Seed-side
+the interval between URL readiness and the HTTP request. Workload elapsed time measures launch through completion of every requested range, including startup, seeking and cached reads. Workload throughput divides all successfully delivered range bytes by that elapsed time; it is application delivery rate, not peer bandwidth. Seed-side
 milestones measure the first announce, handshake, block request, block
 sent, and all distinct blocks of the head piece sent. A send milestone
 does not prove receiver-side receipt or hash verification. The report
@@ -89,9 +103,10 @@ identical block transfers. Repeated
 transfers include legitimate re-fetches after eviction as well as duplicate
 peer requests; this counter does not distinguish their causes. The seed also
 counts received cancel messages and the requested lengths they reference.
-The controlled seed processes messages serially, so a cancel can arrive after
+The default controlled seed processes messages serially, so a cancel can arrive after
 its payload has already been sent; cancelled bytes are not a measure of
-bandwidth saved. Inter-read
+bandwidth saved. The cancellation-aware diagnostic separately reports queued
+payload dropped before transmission; a block already being sent may still arrive. Inter-read
 gaps of at least 50 ms are also counted and summed. Each range records the
 file offset of its longest gap and up to ten worst gaps at or above 50 ms,
 to distinguish interruptions near seek transitions from those later in a stream. These are HTTP delivery
