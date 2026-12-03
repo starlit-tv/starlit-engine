@@ -28,6 +28,8 @@ internal abstract class NativeStructure : Structure() {
     "torrentProfile",
     "storageMode",
     "memoryStorageCapacityBytes",
+    "connectionLimit",
+    "reserved3",
 )
 internal class NativeConfig : NativeStructure() {
     @JvmField var structSize: Int = 0
@@ -47,6 +49,8 @@ internal class NativeConfig : NativeStructure() {
     @JvmField var torrentProfile: Int = 0
     @JvmField var storageMode: Int = 0
     @JvmField var memoryStorageCapacityBytes: Long = 0
+    @JvmField var connectionLimit: Int = 0
+    @JvmField var reserved3: Int = 0
 }
 
 @Structure.FieldOrder(

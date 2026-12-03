@@ -295,6 +295,7 @@ struct LibtorrentStreamBridge::Impl {
         bool cancelled = false;
         std::uint64_t demand_id = 0;
         bool verified_delivery = false;
+        bool cache_only = false;
         std::chrono::steady_clock::time_point last_block_progress =
             std::chrono::steady_clock::now();
         std::vector<bool> finished_blocks;
@@ -310,6 +311,7 @@ struct LibtorrentStreamBridge::Impl {
         begin_demand,
         end_demand,
         read_piece,
+        cache_read,
     };
 
     struct HttpCommand {
@@ -502,17 +504,26 @@ struct LibtorrentStreamBridge::Impl {
         const http::LoopbackServer::Writer& writer,
         const std::stop_token token
     ) {
+        constexpr std::string_view cache_suffix = "/cache";
+        const bool cache_only = request.target.ends_with(cache_suffix);
+        const auto target = cache_only
+            ? request.target.substr(0, request.target.size() - cache_suffix.size())
+            : request.target;
         StreamRoute route;
         {
             std::lock_guard lock(routes_mutex);
-            const auto found = routes.find(request.target);
+            const auto found = routes.find(target);
             if (found == routes.end()) {
                 const auto response = http::build_error_response(http::ResponseStatus::not_found);
                 static_cast<void>(writer(response));
                 return;
             }
             route = found->second;
-            route.activity->acquire_http_request();
+            if (!cache_only) route.activity->acquire_http_request();
+        }
+        if (cache_only) {
+            serve_cache_range(request, route, writer, token);
+            return;
         }
         const HttpRequestLease request_lease(route.activity);
         const auto response = http::build_stream_response(
@@ -558,6 +569,70 @@ struct LibtorrentStreamBridge::Impl {
             writer,
             token
         );
+    }
+
+    // A single short-lived cache reader leaves the normal HTTP worker pool
+    // available for playback. Hold immutable verified snapshots, not disk paths.
+    cache::VerifiedPiece await_cached_piece(const StreamRoute& route, std::uint32_t piece,
+        std::stop_token token, std::chrono::steady_clock::time_point deadline) {
+        auto waiter = std::make_shared<PieceWaiter>();
+        waiter->cache_only = true;
+        waiter->verified_delivery = true;
+        if (!enqueue({CommandType::cache_read, 0, route, {}, piece, waiter, {}})) return {};
+        std::stop_callback stop_wait(token, [waiter] {
+            { std::lock_guard lock(waiter->mutex); }
+            waiter->ready.notify_all();
+        });
+        std::unique_lock lock(waiter->mutex);
+        waiter->ready.wait_until(lock, deadline, [&] {
+            return waiter->done || token.stop_requested();
+        });
+        if (!waiter->done || token.stop_requested() || !waiter->error.empty()) {
+            waiter->cancelled = true;
+            return {};
+        }
+        return waiter->data;
+    }
+
+    void serve_cache_range(const http::HttpRequest& request, const StreamRoute& route,
+        const http::LoopbackServer::Writer& writer, std::stop_token token) {
+        std::unique_lock guard(cache_reader_mutex, std::try_to_lock);
+        if (!guard.owns_lock()) {
+            static_cast<void>(writer(http::build_error_response(http::ResponseStatus::service_unavailable)));
+            return;
+        }
+        const auto requested = http::parse_range_header(request.range.value_or(""), route.file_size);
+        if (request.method != http::HttpMethod::get || !request.range || !requested.range ||
+            requested.range->end > std::numeric_limits<std::uint64_t>::max() - route.file_offset) {
+            static_cast<void>(writer(http::build_error_response(http::ResponseStatus::range_not_satisfiable, route.file_size)));
+            return;
+        }
+        const auto start = requested.range->start;
+        const auto length = std::min<std::uint64_t>(requested.range->end - start + 1, 1024 * 1024);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        std::vector<char> bytes;
+        bytes.reserve(static_cast<std::size_t>(length));
+        while (bytes.size() < length && !token.stop_requested() &&
+               std::chrono::steady_clock::now() < deadline) {
+            const auto position = route.file_offset + start + bytes.size();
+            const auto piece = position / route.piece_size;
+            if (piece > std::numeric_limits<std::uint32_t>::max()) break;
+            const auto data = await_cached_piece(route, static_cast<std::uint32_t>(piece), token, deadline);
+            const auto offset = position % route.piece_size;
+            if (!data || offset >= data.size()) break;
+            const auto count = std::min<std::uint64_t>(length - bytes.size(), data.size() - offset);
+            const auto slice = data.bytes().subspan(static_cast<std::size_t>(offset), static_cast<std::size_t>(count));
+            bytes.insert(bytes.end(), slice.begin(), slice.end());
+        }
+        if (token.stop_requested() || !route_is_active(route)) return;
+        if (bytes.empty()) {
+            static_cast<void>(writer(http::build_error_response(http::ResponseStatus::range_not_satisfiable, route.file_size)));
+            return;
+        }
+        auto bounded = request;
+        bounded.range = "bytes=" + std::to_string(start) + "-" + std::to_string(start + bytes.size() - 1);
+        const auto response = http::build_stream_response(bounded, route.file_size, route.content_type);
+        if (writer(response.headers)) static_cast<void>(writer(bytes));
     }
 
     struct PieceSlice {
@@ -858,6 +933,9 @@ struct LibtorrentStreamBridge::Impl {
                 }
                 break;
             }
+            case CommandType::cache_read:
+                process_cache_read(command);
+                break;
             case CommandType::read_piece:
                 if (const auto demand = active_demands.find(command.demand_id);
                     demand != active_demands.end() && demand->second.state &&
@@ -888,7 +966,7 @@ struct LibtorrentStreamBridge::Impl {
         }
         next_read_watchdog = now + std::chrono::seconds(1);
         for (const auto& [key, waiters] : piece_waiters) {
-            static_cast<void>(waiters);
+            if (std::ranges::all_of(waiters, [](const auto& waiter) { return waiter->cache_only; })) continue;
             const auto requested = requested_reads.find(key);
             if (requested != requested_reads.end() &&
                 now - requested->second < std::chrono::seconds(2)) {
@@ -1030,6 +1108,46 @@ struct LibtorrentStreamBridge::Impl {
         std::erase_if(anchors, [&](const auto& anchor) {
             return anchor.second.route.stream_id == stream_id;
         });
+    }
+
+    void process_cache_read(const HttpCommand& command) {
+        if (!command.waiter) return;
+        {
+            std::lock_guard lock(command.waiter->mutex);
+            if (command.waiter->cancelled) return;
+        }
+        const auto& route = command.route;
+        const PieceKey key{route.torrent_id, command.piece};
+        try {
+            if (!route_is_active(route) || revoked_torrents.contains(route.torrent_id)) {
+                complete_waiter(command.waiter, {}, "stream retired");
+                return;
+            }
+            if (auto cached = piece_cache.get(key)) {
+                complete_waiter(command.waiter, std::move(cached), {});
+                return;
+            }
+            const auto metadata = route.handle.torrent_file();
+            if (!metadata || command.piece >= static_cast<std::uint32_t>(metadata->num_pieces()) ||
+                !route.handle.have_piece(lt::piece_index_t(static_cast<int>(command.piece)))) {
+                complete_waiter(command.waiter, {}, "piece is not cached");
+                return;
+            }
+            if (auto data = read_verified_memory_piece(memory_store, key, *metadata)) {
+                complete_waiter(command.waiter, std::move(data), {});
+                return;
+            }
+            // Native read_piece reads existing possessed data only. No deadline,
+            // file priority, active demand, reader cursor or prefetch is changed.
+            piece_waiters[key].push_back(command.waiter);
+            if (requested_reads.try_emplace(key, std::chrono::steady_clock::now()).second) {
+                route.handle.read_piece(lt::piece_index_t(static_cast<int>(command.piece)));
+            }
+        } catch (...) {
+            requested_reads.erase(key);
+            fail_piece(key, "cached piece could not be read");
+            complete_waiter(command.waiter, {}, "cached piece could not be read");
+        }
     }
 
     void process_piece_request(const HttpCommand& command, ActiveDemand& demand) {
@@ -1575,7 +1693,8 @@ struct LibtorrentStreamBridge::Impl {
         }
         bool delivered = false;
         for (const auto& waiter : found->second) {
-            delivered = complete_waiter(waiter, data, {}) || delivered;
+            const bool consumed = complete_waiter(waiter, data, {});
+            delivered = delivered || (consumed && !waiter->cache_only);
         }
         piece_waiters.erase(found);
         if (delivered) {
@@ -2347,6 +2466,7 @@ struct LibtorrentStreamBridge::Impl {
     const std::chrono::milliseconds inactivity_timeout;
     const bool piece_files;
     std::mutex routes_mutex;
+    std::mutex cache_reader_mutex;
     std::unordered_map<std::string, StreamRoute> routes;
     std::vector<BackendStats::Stream> stream_progress_cache;
     std::chrono::steady_clock::time_point next_progress_sample{};

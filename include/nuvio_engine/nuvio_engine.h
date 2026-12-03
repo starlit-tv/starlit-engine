@@ -67,6 +67,9 @@ typedef struct nuvio_engine_config {
     nuvio_engine_torrent_profile torrent_profile;
     nuvio_engine_storage_mode storage_mode;
     uint64_t memory_storage_capacity_bytes;
+    /* Zero uses the profile default; a positive value caps session peers. */
+    uint32_t connection_limit;
+    uint32_t reserved_3;
 } nuvio_engine_config;
 
 typedef uint32_t nuvio_engine_event_type;

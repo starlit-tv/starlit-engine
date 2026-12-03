@@ -221,6 +221,7 @@ NUVIO_TEST("default configuration creates and destroys an engine handle") {
         nuvio_engine_storage_mode(NUVIO_ENGINE_STORAGE_DISK)
     );
     NUVIO_EXPECT_EQ(config.memory_storage_capacity_bytes, std::uint64_t(256) * 1024 * 1024);
+    NUVIO_EXPECT_EQ(config.connection_limit, std::uint32_t(0));
     directories.apply(config);
 
     nuvio_engine* engine = nullptr;
@@ -251,6 +252,24 @@ NUVIO_TEST("default configuration creates and destroys an engine handle") {
         nuvio_engine_get_stats(engine, &stats),
         NUVIO_ENGINE_STATUS_INCOMPATIBLE_ABI
     );
+    nuvio_engine_destroy(engine);
+}
+
+NUVIO_TEST("connection limits are validated and older configurations keep profile defaults") {
+    EngineTestDirectories directories;
+    nuvio_engine_config config;
+    nuvio_engine_config_init(&config);
+    directories.apply(config);
+    config.connection_limit = 201;
+    nuvio_engine* engine = nullptr;
+    NUVIO_EXPECT_EQ(nuvio_engine_create(&config, &engine), NUVIO_ENGINE_STATUS_INVALID_ARGUMENT);
+    NUVIO_EXPECT_TRUE(engine == nullptr);
+    config.connection_limit = 25;
+    NUVIO_EXPECT_EQ(nuvio_engine_create(&config, &engine), NUVIO_ENGINE_STATUS_OK);
+    nuvio_engine_destroy(engine);
+    config.struct_size = static_cast<std::uint32_t>(offsetof(nuvio_engine_config, connection_limit));
+    config.connection_limit = 201;
+    NUVIO_EXPECT_EQ(nuvio_engine_create(&config, &engine), NUVIO_ENGINE_STATUS_OK);
     nuvio_engine_destroy(engine);
 }
 
@@ -598,6 +617,9 @@ NUVIO_TEST("torrent bytes expose a canonical zero-based metadata snapshot") {
 
     const std::string pending_stream_id = event.stream_id;
     const auto pending_stream = parse_local_stream_url(event.stream_url);
+    const auto cache_miss = nuvio::test::send_http_request(pending_stream.port,
+        "GET " + pending_stream.target + "/cache HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-3\r\n\r\n");
+    NUVIO_EXPECT_TRUE(cache_miss.starts_with("HTTP/1.1 416 "));
     auto pending_read = std::async(std::launch::async, [&] {
         return nuvio::test::send_http_request(
             pending_stream.port,
@@ -1669,6 +1691,13 @@ NUVIO_TEST("prepared stream URL serves verified full and partial torrent bytes")
     NUVIO_EXPECT_EQ(stream_stats.contiguous_ready_bytes, std::uint64_t(4));
     NUVIO_EXPECT_EQ(stream_stats.verified_file_bytes, std::uint64_t(4));
     NUVIO_EXPECT_TRUE(stream_stats.delivered_bytes >= 6);
+    const auto delivered_before_cache = stream_stats.delivered_bytes;
+    const auto cached = nuvio::test::send_http_request(local.port,
+        "GET " + local.target + "/cache HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=1-2\r\n\r\n");
+    NUVIO_EXPECT_TRUE(cached.starts_with("HTTP/1.1 206 "));
+    NUVIO_EXPECT_TRUE(cached.ends_with("es"));
+    NUVIO_EXPECT_EQ(nuvio_engine_get_stream_stats(engine, stream_id.c_str(), &stream_stats), NUVIO_ENGINE_STATUS_OK);
+    NUVIO_EXPECT_EQ(stream_stats.delivered_bytes, delivered_before_cache);
 
     const auto denied = nuvio::test::send_http_request(
         local.port,
@@ -1701,6 +1730,9 @@ NUVIO_TEST("prepared stream URL serves verified full and partial torrent bytes")
         "GET " + local.target + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
     );
     NUVIO_EXPECT_TRUE(stopped.find("HTTP/1.1 404 Not Found\r\n") == 0);
+    const auto stopped_cache = nuvio::test::send_http_request(local.port,
+        "GET " + local.target + "/cache HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-3\r\n\r\n");
+    NUVIO_EXPECT_TRUE(stopped_cache.starts_with("HTTP/1.1 404 "));
     std::size_t warm_file_count = 0;
     NUVIO_EXPECT_EQ(
         nuvio_engine_get_file_count(engine, torrent_id.c_str(), &warm_file_count),

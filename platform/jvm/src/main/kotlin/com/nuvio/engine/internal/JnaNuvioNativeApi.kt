@@ -43,6 +43,7 @@ internal class JnaNuvioNativeApi(
             torrentProfile = config.torrentProfile.nativeValue
             storageMode = config.storageMode.nativeValue
             memoryStorageCapacityBytes = config.memoryStorageCapacityBytes
+            connectionLimit = config.connectionLimit
             write()
         }
         val output = PointerByReference()
