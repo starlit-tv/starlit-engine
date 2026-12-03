@@ -27,6 +27,7 @@ struct ProtocolBackendConfig {
     std::string tls_ca_bundle_path;
     nuvio_engine_storage_mode storage_mode = NUVIO_ENGINE_STORAGE_DISK;
     std::uint64_t memory_storage_capacity_bytes = 0;
+    std::uint32_t connection_limit = 0;
 };
 
 enum class TorrentInputType {

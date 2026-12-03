@@ -9,7 +9,7 @@ class JnaNativeLayoutTest {
     fun stableAbiStructuresMatch64BitCLayout() {
         assertEquals(8, Native.POINTER_SIZE)
         assertEquals(8, Native.SIZE_T_SIZE)
-        assertEquals(96, NativeConfig().size())
+        assertEquals(104, NativeConfig().size())
         assertEquals(40, NativeTorrentRequest().size())
         assertEquals(960, NativeEventStructure().size())
         assertEquals(32, NativeStreamRequest().size())
@@ -25,6 +25,7 @@ class JnaNativeLayoutTest {
         assertEquals(72, NativeConfig().offsetOf("tlsCaBundlePath"))
         assertEquals(84, NativeConfig().offsetOf("storageMode"))
         assertEquals(88, NativeConfig().offsetOf("memoryStorageCapacityBytes"))
+        assertEquals(96, NativeConfig().offsetOf("connectionLimit"))
         assertEquals(24, NativeTorrentRequest().offsetOf("torrentData"))
         assertEquals(20, NativeStreamRequest().offsetOf("flags"))
         assertEquals(24, NativeStreamRequest().offsetOf("filenameHint"))

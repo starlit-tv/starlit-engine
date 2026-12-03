@@ -135,6 +135,12 @@ int bounded_rate(const std::uint64_t value) {
     ));
 }
 
+int effective_connection_limit(const ProtocolBackendConfig& config) {
+    const auto profile_limit = torrent_profile_settings(config.torrent_profile).connection_limit;
+    return config.connection_limit == 0 ? profile_limit
+        : std::min(profile_limit, static_cast<int>(config.connection_limit));
+}
+
 lt::settings_pack make_settings(const ProtocolBackendConfig& config) {
     lt::settings_pack settings;
     const auto profile = torrent_profile_settings(config.torrent_profile);
@@ -153,7 +159,7 @@ lt::settings_pack make_settings(const ProtocolBackendConfig& config) {
     settings.set_bool(lt::settings_pack::announce_to_all_tiers, true);
     settings.set_bool(lt::settings_pack::announce_to_all_trackers, true);
     settings.set_bool(lt::settings_pack::close_redundant_connections, false);
-    settings.set_int(lt::settings_pack::connections_limit, profile.connection_limit);
+    settings.set_int(lt::settings_pack::connections_limit, effective_connection_limit(config));
     settings.set_int(lt::settings_pack::peer_connect_timeout, peer_connect_timeout_seconds);
     settings.set_int(lt::settings_pack::handshake_timeout, peer_handshake_timeout_seconds);
     settings.set_int(lt::settings_pack::min_reconnect_time, peer_reconnect_floor_seconds);
@@ -967,7 +973,7 @@ private:
                 {},
             });
         }
-        connection_limit_ = torrent_profile_settings(config.torrent_profile).connection_limit;
+        connection_limit_ = effective_connection_limit(config);
         stream_bridge_ = std::make_unique<LibtorrentStreamBridge>(
             config.listen_port,
             config.memory_cache_capacity_bytes,

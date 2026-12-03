@@ -74,6 +74,8 @@ constexpr std::size_t config_v5_size =
     offsetof(nuvio_engine_config, storage_mode) + sizeof(nuvio_engine_storage_mode);
 constexpr std::size_t config_v6_size =
     offsetof(nuvio_engine_config, memory_storage_capacity_bytes) + sizeof(std::uint64_t);
+constexpr std::size_t config_v7_size =
+    offsetof(nuvio_engine_config, connection_limit) + sizeof(std::uint32_t);
 constexpr std::size_t torrent_request_v1_size =
     offsetof(nuvio_engine_torrent_request, magnet_uri) + sizeof(const char*);
 constexpr std::size_t torrent_request_v2_size =
@@ -352,6 +354,11 @@ nuvio_engine_status nuvio_engine_create(
         return NUVIO_ENGINE_STATUS_INVALID_ARGUMENT;
     }
 
+    const auto connection_limit = config->struct_size >= config_v7_size
+        ? config->connection_limit : 0U;
+    if (connection_limit > 200U) {
+        return NUVIO_ENGINE_STATUS_INVALID_ARGUMENT;
+    }
     raise_file_descriptor_limit();
     try {
         const auto stream_inactivity_timeout = config->struct_size >= config_v2_size
@@ -400,6 +407,7 @@ nuvio_engine_status nuvio_engine_create(
                     std::move(tls_ca_bundle_path),
                     storage_mode,
                     memory_storage_capacity,
+                    connection_limit,
                 }),
                 config->cache_directory
             ),

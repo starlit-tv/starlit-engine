@@ -56,3 +56,9 @@ See [the reproducible engine comparison](benchmarks/README.md) for private-torre
 ## License
 
 Derived from Nuvio Engine, licensed under the [GNU General Public License v3.0 or later](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for dependency licensing.
+
+### Client resource limits and cache-only reads
+
+Clients may set `nuvio_engine_config.connection_limit` (0 for profile default, 1?200 to lower it); the size-versioned configuration keeps older callers compatible. The JVM binding exposes `connectionLimit`. The cap applies to the whole native session and is never higher than its selected profile.
+
+A prepared loopback stream also accepts `GET <stream-url>/cache` with an explicit byte range. It returns at most 1 MiB of contiguous, already hash-verified data (206), or 416 when no requested prefix is available. The read never schedules new pieces, changes playback priorities, or advances delivery counters. Only one cache reader runs at once; a concurrent cache request receives 503. The route shares the original stream token and is retired with it. This is intended for opportunistic local fingerprinting, not general downloads.

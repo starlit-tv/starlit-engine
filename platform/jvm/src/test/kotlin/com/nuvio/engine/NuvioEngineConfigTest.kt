@@ -24,6 +24,8 @@ class NuvioEngineConfigTest {
         assertEquals(NuvioTorrentProfile.Balanced, configuration.torrentProfile)
         assertEquals(NuvioStorageMode.Disk, configuration.storageMode)
         assertEquals(256L * 1024L * 1024L, configuration.memoryStorageCapacityBytes)
+        assertEquals(0, configuration.connectionLimit)
+        configuration.copy(connectionLimit = 25).validate()
     }
 
     @Test
@@ -44,6 +46,8 @@ class NuvioEngineConfigTest {
 
     @Test
     fun numericRangesAreValidatedBeforeNativeCalls() {
+        assertFailsWith<IllegalArgumentException> { config().copy(connectionLimit = -1).validate() }
+        assertFailsWith<IllegalArgumentException> { config().copy(connectionLimit = 201).validate() }
         assertFailsWith<IllegalArgumentException> {
             config().copy(memoryCacheCapacityBytes = -1).validate()
         }

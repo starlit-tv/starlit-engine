@@ -33,6 +33,7 @@ public data class NuvioEngineConfig(
     val streamInactivityTimeoutMilliseconds: Int = 30_000,
     val warmTorrentTimeoutMilliseconds: Int = 60_000,
     val tlsCaBundle: File? = null,
+    val connectionLimit: Int = 0,
 ) {
     internal fun validate() {
         validateNativePath(dataDirectory, "data directory")
@@ -40,6 +41,7 @@ public data class NuvioEngineConfig(
         require(memoryCacheCapacityBytes >= 0) { "memory cache capacity must be non-negative" }
         require(diskCacheCapacityBytes >= 0) { "disk cache capacity must be non-negative" }
         require(memoryStorageCapacityBytes > 0) { "memory storage capacity must be positive" }
+        require(connectionLimit in 0..200) { "connection limit must be between 0 and 200" }
         require(listenPort in 0..65_535) { "listen port must be between 0 and 65535" }
         require(streamInactivityTimeoutMilliseconds >= 0) {
             "stream inactivity timeout must be non-negative"
