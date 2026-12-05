@@ -1,11 +1,20 @@
 import com.android.build.api.dsl.LibraryExtension
 import org.gradle.api.publish.maven.MavenPublication
 import org.gradle.api.tasks.Sync
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.library")
     kotlin("android")
     `maven-publish`
+}
+
+/* Compile Java and Kotlin to the same Android-compatible bytecode level,
+ * independently of the JDK used to run Gradle. */
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
 }
 
 val opensslVersion = "3.5.7"
