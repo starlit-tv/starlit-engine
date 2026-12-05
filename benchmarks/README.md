@@ -25,6 +25,13 @@ additional comparison in CI; the reference is the pull request base commit.
 If native dependency patches or CMake configuration differ, CI builds the
 reference in a separate clean checkout so it cannot inherit candidate patches.
 
+For focused request-window changes, `benchmark-reference` without `benchmark`
+compares the candidate with the PR base in four balanced trials per engine on
+the same Linux runner: slow FIFO disk, cancellation-aware slow disk, default
+fast disk and default memory. The slow workload uses a 24 MiB private torrent,
+2 MiB ranges and a 1 MiB/s peer cap. The report retains individual trials,
+including first-byte latency, inter-read gaps, and duplicate transfer bytes.
+
 The `benchmark` label builds an original, unmodified Nuvio Engine 0.1.7
 at `371c9fa4f57cd8f025f3fec69d609fb44fee41c6` in an isolated checkout
 with its own pinned dependencies and patches. Only a playback driver is

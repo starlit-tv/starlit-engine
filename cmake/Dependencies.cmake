@@ -80,6 +80,7 @@ function(nuvio_engine_add_libtorrent)
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/libtorrent-2.0.12-starlit-peer-nodelay.patch"
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/libtorrent-2.0.12-starlit-stream-frontier.patch"
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/libtorrent-2.0.12-starlit-memory-eviction.patch"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/libtorrent-2.0.12-starlit-playback-request-window.patch"
     )
     set(
         nuvio_libtorrent_patch_files
@@ -102,6 +103,7 @@ function(nuvio_engine_add_libtorrent)
         "src/peer_connection.cpp"
         "src/torrent.cpp"
         "src/torrent.cpp"
+        "src/peer_connection.cpp"
     )
     set(
         nuvio_libtorrent_patch_sentinels
@@ -124,6 +126,7 @@ function(nuvio_engine_add_libtorrent)
         "nuvio_peer_no_delay"
         "starlit_preserve_wanted"
         "starlit_release_memory"
+        "starlit_playback_queue_limit"
     )
     list(LENGTH nuvio_libtorrent_patches nuvio_libtorrent_patch_count)
     math(EXPR nuvio_libtorrent_last_patch "${nuvio_libtorrent_patch_count} - 1")
@@ -178,5 +181,8 @@ function(nuvio_engine_add_libtorrent)
         "${nuvio_libtorrent_BINARY_DIR}"
         EXCLUDE_FROM_ALL
     )
+    # The queue policy is private to this build. The engine's public C ABI
+    # remains unchanged.
+    target_include_directories(torrent-rasterbar PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src")
     cmake_policy(POP)
 endfunction()

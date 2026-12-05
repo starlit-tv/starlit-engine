@@ -346,6 +346,7 @@ struct LibtorrentStreamBridge::Impl {
         std::uint64_t revision = 0;
         bool cold = false;
         std::map<std::uint32_t, int> first_blocks;
+        bool latency_sensitive = false;
     };
 
     struct EvictedPiece {
@@ -1443,7 +1444,6 @@ struct LibtorrentStreamBridge::Impl {
                             return finished;
                         }),
                     memory_store != nullptr || demand.route.verified_only),
-                memory_store != nullptr || demand.route.verified_only,
             });
         }
         const auto anchor = anchors.find(id);
@@ -1459,7 +1459,6 @@ struct LibtorrentStreamBridge::Impl {
                     ? scheduler::DemandKind::prefetch
                     : scheduler::DemandKind::anchor,
                 false,
-                memory_store != nullptr || anchor->second.route.verified_only,
             });
         }
         std::map<std::uint32_t, int> first_blocks;
@@ -1479,7 +1478,8 @@ struct LibtorrentStreamBridge::Impl {
         } catch (...) {
             return;
         }
-        if (!plan.deadline_order.empty() && torrent_is_bulk(id)) {
+        const auto bulk_only = torrent_is_bulk(id);
+        if (!plan.deadline_order.empty() && bulk_only) {
             plan.deadline_order.clear();
         }
         if (const auto focused = active_demands.find(plan.focused_demand_id);
@@ -1507,6 +1507,20 @@ struct LibtorrentStreamBridge::Impl {
                     priority == scheduler::PriorityClass::critical) {
                     priority = scheduler::PriorityClass::playback;
                 }
+            }
+        }
+
+        // A playback route remains latency-sensitive between HTTP ranges,
+        // even when its current pieces are cached. Pure downloads retain their
+        // full peer pipeline.
+        const bool latency_sensitive = !combined.empty() && !bulk_only &&
+            has_stream_for_torrent(id);
+        if (previous == current_schedules.end() ||
+            previous->second.latency_sensitive != latency_sensitive) {
+            try {
+                handle->set_starlit_playback_queue(latency_sensitive);
+            } catch (...) {
+                // A handle may disappear while an HTTP range is being closed.
             }
         }
 
@@ -1658,6 +1672,7 @@ struct LibtorrentStreamBridge::Impl {
                     revision,
                     plan.cold,
                     std::move(applied_first_blocks),
+                    latency_sensitive,
                 }
             );
         }
@@ -2433,6 +2448,7 @@ struct LibtorrentStreamBridge::Impl {
             static_cast<void>(id);
             try {
                 schedule.handle.clear_piece_deadlines();
+                schedule.handle.set_starlit_playback_queue(false);
             } catch (...) {
             }
         }

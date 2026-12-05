@@ -24,6 +24,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/torrent/file_selection.cpp
     piece_scheduler_test.cpp
     ${PROJECT_SOURCE_DIR}/src/scheduler/piece_scheduler.cpp
+    peer_request_window_test.cpp
     stream_demand_plan_test.cpp
     ${PROJECT_SOURCE_DIR}/src/scheduler/stream_demand_plan.cpp
     retention_plan_test.cpp

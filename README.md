@@ -51,6 +51,8 @@ Pending torrent-add and stream-preparation operations and HTTP readers waiting f
 
 Ready v1 memory snapshots are collected under one storage lock in batches limited to sixteen pieces and 1 MiB, stopping at the first missing or mismatched digest. Each snapshot still requires libtorrent possession and an exact SHA-1 match. Cached verified disk pieces can be served in the same bounded contiguous batches; bulk streams retain per-piece cursor updates. Late read completions with no active recipient are not admitted to the cache.
 
+For a latency-sensitive playback route, a peer with measured stable block delivery uses a shorter adaptive outstanding-request window. This reduces data already queued ahead of an HTTP seek when a peer processes requests in FIFO order. Fast peers, uncertain delivery conditions, and pure bulk downloads retain the original pipeline. Cold tail probes defer speculative head downloads while preserving explicitly blocked concurrent readers. Verification and cache-integrity policies remain unchanged.
+
 See [the reproducible engine comparison](benchmarks/README.md) for private-torrent range delivery, throughput, memory, and CPU measurement. A `benchmark`-labeled pull request compares the candidate against a hash-pinned bundled desktop TorrServer binary and an isolated, pinned original Nuvio Engine build on two Linux runners.
 
 ## License

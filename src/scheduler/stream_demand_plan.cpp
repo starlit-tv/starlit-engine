@@ -93,9 +93,11 @@ StreamDemandPlan build_stream_demand_plan(
         std::max(window.tail_bytes, focused.file_size / 64),
         focused.file_size
     );
-    // A cold verified tail probe needs the whole requested piece. Do not
-    // re-admit speculative head downloads until that blocking read is ready.
-    const bool defer_head = result.cold && focused.requires_verified;
+    // A cold tail probe or distant seek must first receive its blocking data.
+    // FIFO peers cannot retract bytes already queued on the wire, so admitting
+    // speculative head downloads during this transition delays the requested
+    // range even when the reader can consume unverified blocks.
+    const bool defer_head = result.cold;
     if (!defer_head && window.tail_bytes > 0 &&
         focused.range.start >= focused.file_size - index_bytes) {
         const auto head_bytes = std::min(

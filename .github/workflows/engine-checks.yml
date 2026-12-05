@@ -36,6 +36,28 @@ jobs:
         env:
           REFERENCE_SHA: ${{ github.event.pull_request.base.sha }}
         run: bash scripts/build-benchmark-reference.sh
+      - name: Focused playback request-window comparison
+        if: contains(github.event.pull_request.labels.*.name, 'benchmark-reference') && !contains(github.event.pull_request.labels.*.name, 'benchmark')
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          compare() {
+            python -B benchmarks/compare.py --candidate build/native/starlit_benchmark_driver \
+              --previous build/benchmark-reference/previous --repeat 4 "$@"
+          }
+          status=0
+          compare --storage disk --size-mib 24 --sample-mib 2 --rate-mib 1 --output build/fifo-disk || status=1
+          compare --storage disk --size-mib 24 --sample-mib 2 --rate-mib 1 --peer-mode cancel-aware --output build/fifo-cancel-aware || status=1
+          compare --storage disk --output build/fifo-fast-disk || status=1
+          compare --output build/fifo-memory || status=1
+          exit "$status"
+      - name: Upload focused request-window measurements
+        if: always() && contains(github.event.pull_request.labels.*.name, 'benchmark-reference') && !contains(github.event.pull_request.labels.*.name, 'benchmark')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playback-request-window-comparison
+          path: build/fifo-*/results.json
+          if-no-files-found: error
       - name: Fetch pinned TorrServer comparison binary
         if: contains(github.event.pull_request.labels.*.name, 'benchmark')
         timeout-minutes: 3
