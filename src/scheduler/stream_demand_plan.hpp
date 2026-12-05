@@ -48,7 +48,6 @@ struct StreamDemand {
     http::ByteRange range;
     DemandKind kind = DemandKind::reader;
     bool cold = false;
-    bool requires_verified = false;
 };
 
 struct StreamWindow {

@@ -1,0 +1,67 @@
+diff --git a/include/libtorrent/torrent.hpp b/include/libtorrent/torrent.hpp
+--- a/include/libtorrent/torrent.hpp
++++ b/include/libtorrent/torrent.hpp
+@@ -513,0 +514,2 @@
++		void set_starlit_playback_queue(bool enabled) { m_starlit_playback_queue = enabled; }
++		bool starlit_playback_queue() const { return m_starlit_playback_queue; }
+@@ -1636,0 +1639,2 @@
++		// Runtime-only latency policy, never persisted in resume data.
++		bool m_starlit_playback_queue = false;
+diff --git a/include/libtorrent/torrent_handle.hpp b/include/libtorrent/torrent_handle.hpp
+--- a/include/libtorrent/torrent_handle.hpp
++++ b/include/libtorrent/torrent_handle.hpp
+@@ -436,0 +437,2 @@
++		// Bound outstanding peer requests while a playback route is active.
++		void set_starlit_playback_queue(bool enabled) const;
+diff --git a/src/torrent_handle.cpp b/src/torrent_handle.cpp
+--- a/src/torrent_handle.cpp
++++ b/src/torrent_handle.cpp
+@@ -966,0 +967,5 @@
++	void torrent_handle::set_starlit_playback_queue(bool enabled) const
++	{
++		async_call(&torrent::set_starlit_playback_queue, enabled);
++	}
++
+diff --git a/include/libtorrent/peer_connection.hpp b/include/libtorrent/peer_connection.hpp
+--- a/include/libtorrent/peer_connection.hpp
++++ b/include/libtorrent/peer_connection.hpp
+@@ -548 +548,2 @@
+-			return (m_endgame_mode || m_snubbed) ? 1 : m_desired_queue_size;
++			return (m_endgame_mode || m_snubbed) ? 1
++				: (std::min)(int(m_desired_queue_size), starlit_playback_queue_limit());
+@@ -622,0 +624 @@
++		int starlit_playback_queue_limit() const;
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -50,0 +51 @@
++#include "scheduler/peer_request_window.hpp"
+@@ -3559,0 +3561,12 @@
++	int peer_connection::starlit_playback_queue_limit() const
++	{
++		std::shared_ptr<torrent> t = m_torrent.lock();
++		int const samples = int(m_request_time.num_samples());
++		if (!t || !t->starlit_playback_queue() || !t->valid_metadata() || samples < 8)
++			return (std::numeric_limits<int>::max)();
++		return nuvio::scheduler::playback_peer_queue_limit(
++			statistics().download_payload_rate(), t->block_size(),
++			int(m_max_out_request_queue), samples,
++			m_request_time.mean(), m_request_time.avg_deviation());
++	}
++
+@@ -3564,2 +3577,3 @@
+-		if (int(m_download_queue.size()) + int(m_request_queue.size())
+-			> m_desired_queue_size * 2) return false;
++		int const outstanding = int(m_download_queue.size()) + int(m_request_queue.size());
++		if (outstanding > m_desired_queue_size * 2
++			|| outstanding >= starlit_playback_queue_limit()) return false;
+@@ -4074,2 +4088,3 @@
+-		if (int(m_download_queue.size()) >= m_desired_queue_size
+-			|| t->upload_mode()) return;
++		int const starlit_limit = starlit_playback_queue_limit();
++		int const desired = (std::min)(int(m_desired_queue_size), starlit_limit);
++		if (int(m_download_queue.size()) >= desired || t->upload_mode()) return;
+@@ -4080 +4095,2 @@
+-			&& (int(m_download_queue.size()) < m_desired_queue_size
++			&& int(m_download_queue.size()) < starlit_limit
++			&& (int(m_download_queue.size()) < desired

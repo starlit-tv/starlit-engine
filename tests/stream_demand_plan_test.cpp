@@ -350,10 +350,9 @@ NUVIO_TEST("small pieces widen the urgent byte frontier without widening large p
         (std::vector<std::uint32_t>{0}));
 }
 
-NUVIO_TEST("cold verified tail reads do not admit speculative head pieces") {
-    auto tail = demand(1, 63);
+NUVIO_TEST("cold tail reads defer speculative head pieces") {
+    auto tail = demand(2, 63);
     tail.cold = true;
-    tail.requires_verified = true;
     const StreamWindow windows{mebibyte, 3, 4 * mebibyte, 0, 2 * mebibyte};
     const auto cold = build_stream_demand_plan({tail}, windows);
     NUVIO_EXPECT_EQ(cold.deadline_order, (std::vector<std::uint32_t>{63}));
@@ -362,7 +361,10 @@ NUVIO_TEST("cold verified tail reads do not admit speculative head pieces") {
     const auto ready = build_stream_demand_plan({tail}, windows);
     NUVIO_EXPECT_EQ(priority_for(ready, 0), std::optional(PriorityClass::playback));
     tail.cold = true;
-    tail.requires_verified = false;
-    NUVIO_EXPECT_EQ(priority_for(build_stream_demand_plan({tail}, windows), 0),
-        std::optional(PriorityClass::playback));
+
+    // A real concurrent head read is not speculative and must remain urgent.
+    const auto concurrent = build_stream_demand_plan({demand(1, 0), tail}, windows);
+    NUVIO_EXPECT_EQ(concurrent.deadline_order, (std::vector<std::uint32_t>{63, 0}));
+    NUVIO_EXPECT_EQ(priority_for(concurrent, 0), std::optional(PriorityClass::blocking));
+    NUVIO_EXPECT_TRUE(!priority_for(concurrent, 1).has_value());
 }
