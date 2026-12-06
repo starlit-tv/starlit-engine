@@ -57,6 +57,10 @@ type Config struct {
 	Articles map[string][]byte // pre-encoded per-article yEnc bodies, without final dot
 	// RTT is the time-to-first-byte applied to every command.
 	RTT time.Duration
+	// BeforeReply optionally holds workload replies at a test-owned barrier.
+	// The ordinal is one-based and belongs to a single connection. The hook
+	// must be concurrency-safe and bounded; ordinary benchmarks leave it nil.
+	BeforeReply func(ordinal int)
 	// Jitter is the maximum symmetric deviation from RTT (uniform in
 	// [-Jitter, +Jitter]). Zero makes latency deterministic.
 	Jitter time.Duration
@@ -266,6 +270,7 @@ func (s *Server) serve(conn net.Conn) {
 	}
 
 	var inflight atomic.Int64
+	ordinal := 0
 	authed := !s.cfg.RequireAuth
 	r := bufio.NewReaderSize(conn, 64*1024)
 
@@ -308,11 +313,15 @@ func (s *Server) serve(conn net.Conn) {
 			}
 		}
 
-		go func(cmd string, fut chan response) {
+		ordinal++
+		go func(cmd string, fut chan response, sequence int) {
 			defer inflight.Add(-1)
+			if before := s.cfg.BeforeReply; before != nil {
+				before(sequence)
+			}
 			time.Sleep(s.latency())
 			fut <- s.answer(cmd)
-		}(cmd, fut)
+		}(cmd, fut, ordinal)
 	}
 }
 

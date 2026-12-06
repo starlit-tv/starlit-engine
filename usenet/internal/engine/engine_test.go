@@ -14,11 +14,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/starlit-tv/starlit-engine/usenet/internal/testsupport/nntpserver"
 	"github.com/javi11/nntppool/v4"
+	"github.com/starlit-tv/starlit-engine/usenet/internal/testsupport/nntpserver"
 )
 
 // Independent encoder: tests do not use the decoder library to generate their
@@ -92,8 +93,14 @@ func payload(n int) []byte {
 }
 func setup(t testing.TB, in []inputFile, latency time.Duration, connections, pipeline int) ([]*File, *Store, *nntpserver.Server) {
 	t.Helper()
+	return setupWithNNTP(t, in, nntpserver.Config{RTT: latency}, connections, pipeline)
+}
+
+func setupWithNNTP(t testing.TB, in []inputFile, config nntpserver.Config, connections, pipeline int) ([]*File, *Store, *nntpserver.Server) {
+	t.Helper()
 	xml, articles := fixture(in)
-	s, err := nntpserver.New(nntpserver.Config{Articles: articles, RTT: latency})
+	config.Articles = articles
+	s, err := nntpserver.New(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,12 +189,44 @@ func TestActualNNTPPipeline(t *testing.T) {
 	for _, depth := range []int{2, 4, 8} {
 		t.Run(fmt.Sprintf("depth%d", depth), func(t *testing.T) {
 			want := payload(16 * 128 << 10)
-			f, _, s := setup(t, []inputFile{{"pipeline.mkv", want, nil}}, 20*time.Millisecond, 1, depth)
-			r := f[0].Reader(context.Background(), depth*2)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			// Withhold the first replies until a complete speculative batch
+			// has reached the same connection. Test the store's actual NNTP
+			// pipeline separately from the reader's intentional cold ramp.
+			// A serial client cannot pass this barrier.
+			var waiting atomic.Int64
+			full := make(chan struct{})
+			config := nntpserver.Config{BeforeReply: func(ordinal int) {
+				if waiting.Add(1) == int64(depth) {
+					close(full)
+				}
+				select {
+				case <-full:
+				case <-ctx.Done():
+				}
+			}}
+			f, store, s := setupWithNNTP(t, []inputFile{{"pipeline.mkv", want, nil}}, config, 1, depth)
+			for i := 0; i < depth; i++ {
+				a := store.acquire(f[0].segments[i].id, true)
+				if a == nil {
+					t.Fatal("speculative batch rejected")
+				}
+				defer store.release(a)
+			}
+			r := f[0].Reader(ctx, depth*2)
 			defer r.Close()
 			got, e := io.ReadAll(r)
 			if e != nil || !bytes.Equal(got, want) {
 				t.Fatalf("read len=%d err=%v", len(got), e)
+			}
+			select {
+			case <-full:
+			default:
+				t.Fatal("pipeline barrier did not fill")
+			}
+			if ctx.Err() != nil || s.Counters().Conns != 1 {
+				t.Fatalf("pipeline required reconnect or timed out: connections=%d error=%v", s.Counters().Conns, ctx.Err())
 			}
 			if peak := s.Counters().PeakInflight; peak < int64(depth) {
 				t.Fatalf("pipeline not filled: peak=%d, depth=%d", peak, depth)
