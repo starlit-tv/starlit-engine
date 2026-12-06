@@ -2,6 +2,13 @@
 
 Nuvio Engine itself is GPL-3.0-or-later. The complete project license is in `LICENSE` and is packaged with each release artifact. The notices below cover separately licensed inputs.
 
+## Usenet sidecar
+
+The separate Go module in `usenet/` derives from Nuvio Usenet Engine under
+GNU GPL version 3. See [its license](usenet/LICENSE),
+[source provenance and component notices](usenet/NOTICE.md), and
+the accompanying [dependency licenses](usenet/licenses/).
+
 ## libtorrent
 
 Nuvio Engine uses libtorrent as its BitTorrent protocol implementation.

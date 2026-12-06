@@ -1,9 +1,13 @@
 # Starlit Engine
 
-Starlit Engine is an experimental, standalone C++20 torrent streaming engine based on [Nuvio Engine](https://github.com/NuvioMedia/nuvio-engine). It uses the pinned libtorrent backend and preserves the upstream project history, license, third-party notices, and existing native ABI names.
+Starlit Engine provides native streaming backends. Its C++20 torrent engine is based on [Nuvio Engine](https://github.com/NuvioMedia/nuvio-engine) and uses the pinned libtorrent backend. The separate [Usenet engine](usenet/README.md) is based on [Nuvio Usenet Engine](https://github.com/NuvioMedia/nuvio-usenet-engine).
 
 > [!IMPORTANT]
-> This fork is under development. It is not production-ready or integrated into Starlit applications. The upstream native and wrapper package names are retained for compatibility while the fork is evaluated.
+> Starlit 2.0.0 desktop and Android use the torrent backend. The Usenet module is experimental and is not yet enabled in the applications. Existing torrent ABI and wrapper package names are unchanged.
+
+## Usenet
+
+The Go/CGO sidecar turns NZB sources into seekable loopback HTTP streams. It has its own connection and cache budgets and is built separately from the torrent library. See [build instructions and protocol](usenet/README.md), [upstream provenance](usenet/NOTICE.md), and [controlled comparison results](usenet/benchmarks/starlit-comparison.md).
 
 ## Capabilities
 

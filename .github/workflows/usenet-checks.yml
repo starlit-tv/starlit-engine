@@ -1,0 +1,47 @@
+name: Usenet checks
+
+on:
+  pull_request:
+    paths: ['usenet/**', '.github/workflows/usenet-checks.yml']
+  push:
+    branches: [main]
+    paths: ['usenet/**', '.github/workflows/usenet-checks.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: usenet-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  usenet:
+    name: Linux Usenet engine and race checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: usenet
+    env:
+      CGO_ENABLED: '1'
+      GOFLAGS: '-mod=readonly'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: usenet/go.mod
+          cache-dependency-path: usenet/go.sum
+      - name: Test archive compatibility
+        run: go test github.com/javi11/sevenzip/... -timeout 5m
+      - name: Test engine and NNTP pool with race detection
+        run: go test -race ./... github.com/javi11/nntppool/v4 -timeout 10m
+      - name: Test archive resource limits and cancellation
+        run: go test -race github.com/javi11/sevenzip/... -run 'TestMetadataAllocationsAreBounded|TestReaderCancellation|TestKeyDerivation|FuzzReaderMetadata' -timeout 2m
+      - name: Build and verify the host sidecar
+        run: |
+          mkdir -p build
+          go build -trimpath -buildvcs=false -o build/starlit-usenet ./cmd/nuvio-usenet
+          python3 -B tests/sidecar_smoke.py build/starlit-usenet
