@@ -1,0 +1,10 @@
+/third_party/rapidyenc/librapidyenc_android_*.a
+/build/
+/prebuilt/manifest.json
+/prebuilt/*/*.so
+/prebuilt/*/*.part
+*.exe
+!/third_party/sevenzip/testdata/sfx.exe
+
+__pycache__/
+*.pyc
