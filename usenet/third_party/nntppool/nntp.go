@@ -974,27 +974,30 @@ func newConnGate(max int, restoreDur time.Duration) *connGate {
 // enter blocks until held < allowed or one of the contexts is cancelled.
 // Returns true if the slot was granted.
 func (g *connGate) enter(slotCtx, reqCtx context.Context) bool {
-	// Spin up a goroutine that broadcasts on context cancellation so
-	// cond.Wait() can re-check.
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-slotCtx.Done():
-		case <-reqCtx.Done():
-		case <-done:
-		}
-		g.cond.Broadcast()
-	}()
-
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	defer close(done)
-
-	for g.held >= g.allowed {
-		if slotCtx.Err() != nil || reqCtx.Err() != nil {
-			return false
+	// Register cancellation callbacks only while waiting. The broadcaster
+	// must take the same lock as Wait, otherwise cancellation between the
+	// predicate check and Wait can be lost with no later wakeup.
+	if g.held >= g.allowed {
+		wake := func() {
+			g.mu.Lock()
+			g.cond.Broadcast()
+			g.mu.Unlock()
 		}
-		g.cond.Wait()
+		stopSlot := context.AfterFunc(slotCtx, wake)
+		defer stopSlot()
+		stopReq := context.AfterFunc(reqCtx, wake)
+		defer stopReq()
+		for g.held >= g.allowed {
+			if slotCtx.Err() != nil || reqCtx.Err() != nil {
+				return false
+			}
+			g.cond.Wait()
+		}
+	}
+	if slotCtx.Err() != nil || reqCtx.Err() != nil {
+		return false
 	}
 	g.held++
 	g.available.Store(int32(g.allowed - g.held))

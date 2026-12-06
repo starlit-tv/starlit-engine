@@ -7,7 +7,8 @@ for it. It is not yet enabled in Starlit applications.
 
 The imported source is pinned to [Nuvio Usenet Engine b102992](https://github.com/NuvioMedia/nuvio-usenet-engine/tree/b10299213fa8d9c04bd54c1c7db3250b98ea6d39).
 See [provenance and notices](NOTICE.md), the [GPL license](LICENSE),
-and [benchmark results](benchmarks/starlit-comparison.md).
+and [benchmark results](benchmarks/starlit-comparison.md), including the
+[follow-up tuning comparison](benchmarks/starlit-tuning-2026-12-06.md).
 
 ## Host build
 
@@ -47,6 +48,17 @@ Never print provider credentials, signed NZB URLs, session URLs or bootstrap
 tokens. Treat the optional NZB metadata cache as private app data; omit the
 directory to disable persistent metadata caching. There is no remote Starlit
 relay in this module.
+
+## Playback tuning
+
+Preferred providers prewarm at most four connection slots and expand on
+demand, within the configured connection limits. Backup providers remain
+on demand. A small initial article window grows during sequential playback;
+seeks immediately release obsolete speculative leases. Article buffers use
+bounded size classes with less rounding overhead than powers of two.
+The balanced and throughput profile limits are unchanged: the latter can
+improve delivery on faster networks at the cost of more connections and
+memory. See the follow-up benchmark for the measured trade-offs.
 
 ## Native mobile builds
 

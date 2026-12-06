@@ -7,7 +7,9 @@ The Starlit Usenet module imports the upstream
 source at commit `b10299213fa8d9c04bd54c1c7db3250b98ea6d39`. The source,
 fixtures, vendored libraries and their licenses are retained. Starlit changes
 the Go module path, adds its own build/test integration, and improves NZB
-parsing and speculative read-ahead. Upstream app-specific publishing workflows
+parsing, article allocation, speculative read-ahead, connection prewarming,
+and connection-gate cancellation in the vendored NNTP pool.
+Upstream app-specific publishing workflows
 and engine release manifests are not imported.
 
 ## Upstream notices

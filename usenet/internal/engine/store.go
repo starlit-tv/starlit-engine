@@ -158,7 +158,7 @@ func (s *Store) acquire(id string, speculative bool) *article {
 	s.active++
 	s.peak = max(s.peak, s.active)
 	s.wg.Add(1)
-	go s.fetch(a, speculative)
+	go s.fetch(a)
 	return a
 }
 
@@ -235,10 +235,7 @@ func (s *Store) allocate(a *article, size int64) error {
 	if size <= 0 || size > maxArticleBytes {
 		return fmt.Errorf("%w: unsupported article size (maximum 16 MiB)", errInvalidArticle)
 	}
-	n := 64 << 10
-	for int64(n) < size {
-		n *= 2
-	}
+	n := articleSlabSize(size)
 	s.mu.Lock()
 	stop := context.AfterFunc(a.ctx, func() { s.mu.Lock(); s.cond.Broadcast(); s.mu.Unlock() })
 	defer stop()
@@ -290,7 +287,7 @@ func (s *Store) allocate(a *article, size int64) error {
 	return nil
 }
 
-func (s *Store) fetch(a *article, speculative bool) {
+func (s *Store) fetch(a *article) {
 	defer s.wg.Done()
 	// The fetch owns this child context. Detach it after recording the result,
 	// including confirmed misses, even when readers keep the completed slab.
@@ -322,6 +319,11 @@ func (s *Store) fetch(a *article, speculative bool) {
 		a.written = 0
 		a.mu.Unlock()
 		writer := &attemptWriter{active: true, article: a, onMeta: metaFn}
+		// A speculative lease can become a demand lease while a request
+		// is in flight. Any retry must use its current priority.
+		s.mu.Lock()
+		speculative := a.speculative
+		s.mu.Unlock()
 		if speculative {
 			b, err = s.client.BodyStream(a.ctx, a.id, writer, writer.metadata)
 		} else {

@@ -34,6 +34,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"math/rand/v2"
 	"net"
@@ -42,8 +43,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/starlit-tv/starlit-engine/usenet/internal/testsupport/segments"
 	"github.com/mnightingale/rapidyenc"
+	"github.com/starlit-tv/starlit-engine/usenet/internal/testsupport/segments"
 )
 
 // writeChunk is the granularity at which the bandwidth throttle sleeps. Small
@@ -78,6 +79,8 @@ type Config struct {
 	Missing map[string]struct{}
 	// RequireAuth makes the server reject commands until AUTHINFO succeeds.
 	RequireAuth bool
+	// TLSConfig enables a synthetic NNTPS listener with caller-owned certificates.
+	TLSConfig *tls.Config
 	// CutAfter drops the connection after this many body bytes of the given
 	// message-ids, like a provider that breaks off an article it started.
 	CutAfter map[string]int
@@ -133,6 +136,9 @@ func New(cfg Config) (*Server, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("nntpserver: listen: %w", err)
+	}
+	if cfg.TLSConfig != nil {
+		ln = tls.NewListener(ln, cfg.TLSConfig)
 	}
 
 	s := &Server{cfg: cfg, ln: ln, article: article}
@@ -284,6 +290,12 @@ func (s *Server) serve(conn net.Conn) {
 			}
 			continue
 		}
+		if !authed {
+			fut := make(chan response, 1)
+			fut <- response{head: []byte("480 authentication required\r\n")}
+			futures <- fut
+			continue
+		}
 
 		fut := make(chan response, 1)
 		futures <- fut
@@ -309,6 +321,9 @@ func (s *Server) immediate(cmd string, authed *bool) (reply []byte, quit, handle
 	upper := strings.ToUpper(cmd)
 	switch {
 	case strings.HasPrefix(upper, "AUTHINFO USER"):
+		if s.cfg.RequireAuth {
+			return []byte("381 password required\r\n"), false, true
+		}
 		return []byte("281 authenticated\r\n"), false, true
 	case strings.HasPrefix(upper, "AUTHINFO PASS"):
 		*authed = true

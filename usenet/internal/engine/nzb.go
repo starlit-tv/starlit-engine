@@ -723,11 +723,15 @@ func (r *FileReader) release(a *article) {
 // boundary fit in the store's speculative allowance; the store still enforces
 // its hard allocation limit if NZB byte estimates understate decoded sizes.
 func (r *FileReader) windowEnd(i int) int {
+	return r.boundedWindowEnd(i, r.ahead)
+}
+
+func (r *FileReader) boundedWindowEnd(i, ahead int) int {
 	r.f.mu.RLock()
 	defer r.f.mu.RUnlock()
 	budget := r.f.store.readAheadLimit()
 	end := i
-	for j := i + 1; j < len(r.f.segments) && j <= i+r.ahead; j++ {
+	for j := i + 1; j < len(r.f.segments) && j <= i+ahead; j++ {
 		s := r.f.segments[j]
 		size := s.wire
 		if s.known {
@@ -745,8 +749,7 @@ func (r *FileReader) windowEnd(i int) int {
 	return end
 }
 
-func (r *FileReader) trim(i int) {
-	end := r.windowEnd(i)
+func (r *FileReader) trim(i, end int) {
 	for j, a := range r.leases {
 		if j < i || j > end {
 			r.release(a)
@@ -809,7 +812,8 @@ func (r *FileReader) ReadAt(p []byte, off int64) (int, error) {
 		if i < 0 {
 			return 0, fmt.Errorf("%w: uncovered file offset", errInvalidArticle)
 		}
-		r.trim(i)
+		ahead := r.ramp.limit(off, r.ahead)
+		r.trim(i, r.boundedWindowEnd(i, ahead))
 		a := r.get(i, false)
 		if a == nil {
 			return 0, context.Canceled
@@ -852,7 +856,7 @@ func (r *FileReader) ReadAt(p []byte, off int64) (int, error) {
 		}
 		// Only the active Range's window is prefetched. Closing/cancelling it
 		// releases leases without disrupting overlapping live Range readers.
-		end := min(r.windowEnd(i), i+r.ramp.limit(off, r.ahead))
+		end := r.boundedWindowEnd(i, ahead)
 		for j := i + 1; j <= end; j++ {
 			r.get(j, true)
 		}
@@ -890,7 +894,7 @@ func (r *FileReader) Seek(off int64, whence int) (int64, error) {
 		if off >= r.f.Size() {
 			r.Close()
 		} else if i := r.f.locate(off, 0, len(r.f.segments)-1); i >= 0 {
-			r.trim(i)
+			r.trim(i, r.boundedWindowEnd(i, min(r.ahead, coldReadAhead)))
 		}
 	}
 	r.pos = off

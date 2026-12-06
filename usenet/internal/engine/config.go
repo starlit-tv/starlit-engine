@@ -127,7 +127,9 @@ func ProvidersWithPriorities(servers []string, cfg Config, roots *x509.CertPool)
 		p := nntppool.Provider{
 			Host: net.JoinHostPort(u.Hostname(), port), Name: fmt.Sprintf("server-%d", i+1),
 			Connections: connections, Inflight: t.Pipeline, StreamInflight: t.Pipeline,
-			MinConnections: min(connections, t.ReadAhead+1),
+			// Start with a small warm floor. Additional slots dial on demand
+			// rather than competing with the first playback request.
+			MinConnections: min(connections, t.ReadAhead+1, 4),
 			SkipPing:       true, IdleTimeout: 45 * time.Second, StallTimeout: 12 * time.Second,
 			AbortDrainBytes: 64 << 10,
 		}

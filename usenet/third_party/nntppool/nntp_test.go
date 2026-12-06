@@ -525,6 +525,8 @@ func TestPingProvider_Success(t *testing.T) {
 			_, _ = s.Write([]byte("200 server ready\r\n"))
 			buf := make([]byte, 1024)
 			_, _ = s.Read(buf) // DATE command
+			// A zero-delay net.Pipe can complete within one Windows clock tick.
+			time.Sleep(20 * time.Millisecond)
 			_, _ = s.Write([]byte("111 20240315120000\r\n"))
 		}), nil
 	}
@@ -556,6 +558,7 @@ func TestPingProvider_WithAuth(t *testing.T) {
 			_, _ = s.Write([]byte("281 authentication accepted\r\n"))
 
 			_, _ = s.Read(buf) // DATE
+			time.Sleep(20 * time.Millisecond)
 			_, _ = s.Write([]byte("111 20240315120000\r\n"))
 		}), nil
 	}
@@ -815,6 +818,7 @@ func TestNewClient_PingResults(t *testing.T) {
 					}
 					cmd := string(buf[:n])
 					if len(cmd) >= 4 && cmd[:4] == "DATE" {
+						time.Sleep(20 * time.Millisecond)
 						_, _ = server.Write([]byte("111 20240315120000\r\n"))
 					} else {
 						_, _ = server.Write([]byte("223 exists\r\n"))
@@ -902,6 +906,7 @@ func TestNewClient_PingsProvidersInParallel(t *testing.T) {
 					return
 				}
 				if strings.Contains(string(buf[:n]), "DATE") {
+					time.Sleep(20 * time.Millisecond)
 					_, _ = server.Write([]byte("111 20240315120000\r\n"))
 				}
 			}
@@ -1721,6 +1726,7 @@ func TestTestProvider_Success(t *testing.T) {
 			_, _ = s.Write([]byte("200 server ready\r\n"))
 			buf := make([]byte, 1024)
 			_, _ = s.Read(buf) // DATE
+			time.Sleep(20 * time.Millisecond)
 			_, _ = s.Write([]byte("111 20240315120000\r\n"))
 		}), nil
 	}
@@ -1749,6 +1755,7 @@ func TestTestProvider_WithAuth(t *testing.T) {
 			_, _ = s.Write([]byte("281 authentication accepted\r\n"))
 
 			_, _ = s.Read(buf) // DATE
+			time.Sleep(20 * time.Millisecond)
 			_, _ = s.Write([]byte("111 20240315120000\r\n"))
 		}), nil
 	}

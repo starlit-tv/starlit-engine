@@ -60,6 +60,14 @@ func TestSmallProbeDoesNotOccupyFullReadAhead(t *testing.T) {
 	if len(r.leases) <= 1+coldReadAhead {
 		t.Fatal("sequential playback never widened its window")
 	}
+	// A seek inside the old window must retire the now-obsolete speculative
+	// leases immediately, rather than waiting for the next article boundary.
+	if _, err := r.Seek(2*segmentSize, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.leases) > 1+coldReadAhead {
+		t.Fatalf("in-window seek kept %d leases", len(r.leases))
+	}
 	if _, err := r.Seek(19*segmentSize, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}

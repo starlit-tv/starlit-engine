@@ -17,7 +17,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -141,13 +140,10 @@ func (d *nzbSnapshot) recoverFile(r nzbRecord) (*File, error) {
 }
 
 func writeNZBSegments(w io.Writer, segments []segment) error {
-	var num [binary.MaxVarintLen64]byte
+	var num [2 * binary.MaxVarintLen64]byte
 	for _, s := range segments {
 		n := binary.PutUvarint(num[:], uint64(s.wire))
-		if _, err := w.Write(num[:n]); err != nil {
-			return err
-		}
-		n = binary.PutUvarint(num[:], uint64(len(s.id)))
+		n += binary.PutUvarint(num[n:], uint64(len(s.id)))
 		if _, err := w.Write(num[:n]); err != nil {
 			return err
 		}
@@ -181,7 +177,7 @@ func (d *nzbSnapshot) load(r nzbRecord) (*File, error) {
 			return nil, errNZBIndex
 		}
 		s := string(id[:n])
-		if strings.ContainsAny(s, "\r\n\x00<>") {
+		if nzbForbiddenInID(s) {
 			return nil, errNZBIndex
 		}
 		f.segments[i] = segment{id: s, wire: int64(wire)}

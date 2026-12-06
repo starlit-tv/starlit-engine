@@ -401,7 +401,12 @@ func TestStatsExposesNewFields(t *testing.T) {
 					return
 				}
 				if strings.HasPrefix(string(buf[:n]), "BODY") {
-					_, _ = server.Write(full)
+					// Exercise measurable first-byte and transfer durations,
+					// even on hosts with coarse monotonic clock resolution.
+					time.Sleep(20 * time.Millisecond)
+					_, _ = server.Write(full[:len(full)/2])
+					time.Sleep(20 * time.Millisecond)
+					_, _ = server.Write(full[len(full)/2:])
 				}
 			}
 		}()
