@@ -490,6 +490,7 @@ func fetchNZB(ctx context.Context, client *http.Client, raw string, headers map[
 	trace.mark("nzb_cache_create_finished")
 	if fill != nil {
 		fill.ctx = ctx
+		fill.trace = trace
 		// Only a session's store can bind a document that had to be moved to the index.
 		var spill nzbSpill
 		if store != nil {
@@ -497,7 +498,6 @@ func fetchNZB(ctx context.Context, client *http.Client, raw string, headers map[
 		}
 		files, spilled, err := parseNZBTraced(resp.Body, store, trace, spill)
 		if err == nil && ctx.Err() == nil {
-			trace.mark("nzb_index_started")
 			if spilled {
 				diagnostic.Write = fill.finishIndex()
 			} else {
@@ -508,7 +508,7 @@ func fetchNZB(ctx context.Context, client *http.Client, raw string, headers map[
 			if diagnostic.Write == "saved" {
 				diagnostic.Format = "indexed"
 				parsed := files
-				files = cache.bindSaved(key, files, store)
+				files = cache.bindSaved(key, files, store, fill.generation)
 				if spilled {
 					files, err = withDamaged(files, parsed)
 				}

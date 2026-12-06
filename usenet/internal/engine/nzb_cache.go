@@ -197,7 +197,7 @@ func (c *nzbCache) read(key string, store *Store) ([]*File, string, int64) {
 			_ = os.Chtimes(path, now, now)
 			if fill, _ := c.begin(key); fill != nil {
 				if fill.indexed(files) == "saved" {
-					files = c.bindSaved(key, files, store)
+					files = c.bindSaved(key, files, store, fill.generation)
 				}
 			}
 			return files, "hit", info.Size()
@@ -230,7 +230,7 @@ func (c *nzbCache) remove(key string) bool {
 	return true
 }
 
-func (c *nzbCache) bindSaved(key string, files []*File, store *Store) []*File {
+func (c *nzbCache) bindSaved(key string, files []*File, store *Store, generation [32]byte) []*File {
 	if store == nil {
 		return files
 	}
@@ -248,13 +248,22 @@ func (c *nzbCache) bindSaved(key string, files []*File, store *Store) []*File {
 		}
 	}
 	c.mu.Unlock()
-	if doc != nil {
-		// Release the full cold parse too. Otherwise the descriptor would keep
-		// every unselected episode's segment table alive for the whole session.
-		files = doc.files(store)
-		doc.bind(files, store)
+	if doc == nil {
+		return files
 	}
-	return files
+	// Bind only the generation just written. A newer replacement cannot
+	// be combined with metadata from this parse.
+	if doc.generation != generation {
+		doc.Close()
+		return files
+	}
+	bound := doc.files(store)
+	reused := reuseColdSingleFile(bound, files)
+	doc.bind(bound, store)
+	if reused {
+		bound[0].loadOnce.Do(func() { bound[0].cached.restoreHints(bound[0]) })
+	}
+	return bound
 }
 
 // Called under mu, or during construction before the server starts. Reserve
@@ -331,14 +340,16 @@ func (c *nzbCache) pruneSpace(reserve int64, newEntry bool) bool {
 }
 
 type nzbCacheFill struct {
-	ioTime   time.Duration
-	ctx      context.Context
-	cache    *nzbCache
-	file     *os.File
-	key      string
-	written  int64
-	reserved int64
-	failure  string
+	ioTime     time.Duration
+	trace      *startupTrace
+	generation [32]byte
+	ctx        context.Context
+	cache      *nzbCache
+	file       *os.File
+	key        string
+	written    int64
+	reserved   int64
+	failure    string
 	// The index being written, one file record at a time (nzb_index.go).
 	gz      *gzip.Writer
 	bw      *bufio.Writer

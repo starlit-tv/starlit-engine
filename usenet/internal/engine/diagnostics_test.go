@@ -35,10 +35,10 @@ func BenchmarkNZBColdStartupStages(b *testing.B) {
 				if err != nil || trace.nzbCache.Lookup != "miss" {
 					b.Fatal("expected cold miss", err)
 				}
-				parse += trace.durations["nzb_parse_work"]
-				index += trace.marks["nzb_index_finished"] - trace.marks["nzb_index_started"]
-				disk += trace.durations["nzb_cache_io"]
-				bind += trace.marks["nzb_cache_bound"] - trace.marks["nzb_index_finished"]
+				parse += milliseconds(trace.durations["nzb_parse_work"])
+				index += milliseconds(trace.marks["nzb_index_finished"] - trace.marks["nzb_index_started"])
+				disk += milliseconds(trace.durations["nzb_cache_io"])
+				bind += milliseconds(trace.marks["nzb_cache_bound"] - trace.marks["nzb_index_finished"])
 				key := store.nzb.key
 				store.Close()
 				cache.remove(key)
@@ -91,9 +91,7 @@ func TestNZBStartupStagesColdAndHit(t *testing.T) {
 					t.Fatal("invalid stage", pair, marks)
 				}
 			}
-			if durations["nzb_cache_io"] > marks["nzb_index_finished"]-marks["nzb_index_started"] {
-				t.Fatal("I/O exceeds containing stage")
-			}
+			assertIndexTiming(t, trace)
 		}
 		for key := range marks {
 			if strings.Contains(key, "secret") {
@@ -101,6 +99,30 @@ func TestNZBStartupStagesColdAndHit(t *testing.T) {
 			}
 		}
 	}
+}
+
+func assertIndexTiming(t *testing.T, trace *startupTrace) {
+	t.Helper()
+	start, hasStart := trace.marks["nzb_index_started"]
+	end, hasEnd := trace.marks["nzb_index_finished"]
+	disk, hasDisk := trace.durations["nzb_cache_io"]
+	if !hasStart || !hasEnd || !hasDisk || disk < 0 || disk > end-start {
+		t.Fatalf("invalid index timing: start=%v end=%v I/O=%v", start, end, disk)
+	}
+	snapshot := trace.snapshot()
+	marks := snapshot["marksMs"].(map[string]float64)
+	durations := snapshot["durationsMs"].(map[string]float64)
+	if marks["nzb_index_started"] != milliseconds(start) || marks["nzb_index_finished"] != milliseconds(end) || durations["nzb_cache_io"] != milliseconds(disk) {
+		t.Fatal("serialized index timing changed units")
+	}
+}
+
+func TestStartupTracePreservesSubMicrosecondDurations(t *testing.T) {
+	trace := newStartupTrace()
+	trace.marks["nzb_index_started"] = 1000900 * time.Nanosecond
+	trace.marks["nzb_index_finished"] = 1001100 * time.Nanosecond
+	trace.duration("nzb_cache_io", 200*time.Nanosecond)
+	assertIndexTiming(t, trace)
 }
 
 type delayedNZBReader struct {
@@ -123,7 +145,7 @@ func TestNZBBodyWaitIsSeparatedFromParseWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if trace.durations["nzb_body_read"] < 15 {
+	if trace.durations["nzb_body_read"] < 15*time.Millisecond {
 		t.Fatal("blocking read omitted from body timing")
 	}
 	if total := trace.marks["nzb_parse_finished"] - trace.marks["nzb_parse_started"]; total < trace.durations["nzb_body_read"]+trace.durations["nzb_parse_work"] {

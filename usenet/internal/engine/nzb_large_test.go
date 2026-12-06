@@ -86,6 +86,10 @@ func TestNZBPastTheHeldBoundsIsReadIntoTheCacheIndex(t *testing.T) {
 			if trace.nzbCache == nil || trace.nzbCache.Write != "saved" || trace.nzbCache.Format != "indexed" {
 				t.Fatalf("cache diagnostic = %+v", trace.nzbCache)
 			}
+			assertIndexTiming(t, trace)
+			if trace.marks["nzb_index_started"] > trace.marks["nzb_parse_finished"] {
+				t.Fatal("indexing during the spill was excluded from the index interval")
+			}
 			if len(files) != len(reference) {
 				t.Fatalf("files = %d, want %d", len(files), len(reference))
 			}

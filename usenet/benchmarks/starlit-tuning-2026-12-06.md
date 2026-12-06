@@ -76,3 +76,38 @@ Cancellation tests cover waiting on the connection gate, seek-window
 trimming, and promoting an in-flight speculative article to demand.
 No live-provider, mobile-device or Starlit application integration is
 claimed.
+
+## Follow-up: cold selected-file metadata
+
+The initial cold-index benchmark stops before loading the selected file.
+For a single-file NZB, the preceding implementation decoded that same
+segment table from the newly written index during selection. The new
+implementation retains the freshly parsed, validated table only after
+checking the saved directory generation. Multi-file documents and spilled
+files still discard unselected tables. Subsequent cache hits remain lazy
+and validate record digests before loading metadata.
+
+Same Windows host, two scheduler CPUs, 160,000 synthetic segments in one
+gzip NZB; five repetitions of three operations. This benchmark measures
+download, parse, cache write/bind and the selected file's metadata load.
+It does not include NNTP transfer or media decoding.
+
+| Metric (median) | Before reuse | After reuse | Change |
+|---|---:|---:|---:|
+| Cold selected metadata (ms) | 503.30 | 362.97 | -27.9% |
+| Cumulative allocated bytes/op | 247831778 | 205476237 | -17.1% |
+| Allocations/op | 322998 | 160992 | -50.2% |
+
+Raw results: [cold selected metadata trials](starlit-cold-selection-2026-12-06.csv).
+Reproduce with:
+
+```sh
+go test ./internal/engine -run '^$' -bench '^BenchmarkNZBColdSelectedMetadata$' \
+  -benchtime=3x -count=5 -benchmem -cpu=2 -timeout=5m
+```
+
+The baseline and candidate both include the diagnostic timing correction:
+keep native monotonic durations until serialization and start the index
+interval before the first write, including writes during a large-document
+spill. The JSON timing fields still use milliseconds. The repeated Windows
+regressions check exact duration containment before serialization.

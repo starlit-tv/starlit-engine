@@ -60,6 +60,12 @@ The balanced and throughput profile limits are unchanged: the latter can
 improve delivery on faster networks at the cost of more connections and
 memory. See the follow-up benchmark for the measured trade-offs.
 
+Cold NZBs containing a single valid file reuse the parsed metadata after
+the saved index generation is verified. Season packs, spilled documents,
+and subsequent cache hits retain lazy record loading and digest validation.
+Startup diagnostics use monotonic elapsed times; for spilled documents,
+indexing overlaps parsing and these intervals must not be added together.
+
 ## Native mobile builds
 
 The inherited Android build helper builds four ABI-specific PIE sidecars

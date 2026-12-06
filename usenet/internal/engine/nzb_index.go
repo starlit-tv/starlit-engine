@@ -282,6 +282,7 @@ func (f *nzbCacheFill) indexed(files []*File) string {
 
 // startIndex reserves the header, written last once the directory is known.
 func (f *nzbCacheFill) startIndex() {
+	f.trace.mark("nzb_index_started")
 	f.Write(make([]byte, nzbIndexHeader))
 	f.gz, _ = gzip.NewWriterLevel(f, gzip.BestSpeed)
 	f.bw = bufio.NewWriterSize(io.Discard, 32<<10)
@@ -334,6 +335,7 @@ func (f *nzbCacheFill) finishIndex() string {
 	binary.LittleEndian.PutUint64(header[16:24], uint64(len(b)))
 	hash := sha256.Sum256(b)
 	copy(header[24:], hash[:])
+	f.generation = hash
 	f.Write(b)
 	start := time.Now()
 	if _, err := f.file.WriteAt(header[:], 0); err != nil {

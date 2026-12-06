@@ -12,8 +12,8 @@ import (
 type startupTrace struct {
 	mu        sync.Mutex
 	start     time.Time
-	marks     map[string]float64
-	durations map[string]float64
+	marks     map[string]time.Duration
+	durations map[string]time.Duration
 	ranges    []*rangeTiming
 	nzbCache  *nzbCacheDiagnostic
 }
@@ -89,8 +89,13 @@ type rangeTiming struct {
 }
 
 func newStartupTrace() *startupTrace {
-	return &startupTrace{start: time.Now(), marks: make(map[string]float64), durations: make(map[string]float64)}
+	return &startupTrace{start: time.Now(), marks: make(map[string]time.Duration), durations: make(map[string]time.Duration)}
 }
+
+// Keep elapsed times in the monotonic clock's native units until serialization.
+// Rounding timestamps separately before subtracting them can make a nested
+// duration appear longer than the interval containing it.
+func milliseconds(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 
 func (t *startupTrace) duration(name string, elapsed time.Duration) {
 	if t == nil {
@@ -98,7 +103,7 @@ func (t *startupTrace) duration(name string, elapsed time.Duration) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.durations[name] = float64(elapsed.Microseconds()) / 1000
+	t.durations[name] = elapsed
 }
 
 // Measure blocking reads without buffering the document again. Parsing and
@@ -136,7 +141,7 @@ func (t *startupTrace) mark(name string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if _, exists := t.marks[name]; !exists {
-		t.marks[name] = float64(time.Since(t.start).Microseconds()) / 1000
+		t.marks[name] = time.Since(t.start)
 	}
 }
 
@@ -148,7 +153,7 @@ func (t *startupTrace) snapshot() map[string]any {
 	defer t.mu.Unlock()
 	marks := make(map[string]float64, len(t.marks))
 	for k, v := range t.marks {
-		marks[k] = v
+		marks[k] = milliseconds(v)
 	}
 	ranges := make([]rangeTiming, len(t.ranges))
 	for i, v := range t.ranges {
@@ -156,7 +161,7 @@ func (t *startupTrace) snapshot() map[string]any {
 	}
 	durations := make(map[string]float64, len(t.durations))
 	for k, d := range t.durations {
-		durations[k] = d
+		durations[k] = milliseconds(d)
 	}
 	v := map[string]any{"marksMs": marks, "durationsMs": durations, "ranges": ranges}
 	if t.nzbCache != nil {
@@ -180,7 +185,7 @@ func (t *startupTrace) reader(r *ContentReader) io.ReadSeeker {
 	if len(t.ranges) >= 24 || time.Since(t.start) > 30*time.Second {
 		return r
 	}
-	record := &rangeTiming{StartMS: float64(time.Since(t.start).Microseconds()) / 1000, FirstByteMS: -1}
+	record := &rangeTiming{StartMS: milliseconds(time.Since(t.start)), FirstByteMS: -1}
 	t.ranges = append(t.ranges, record)
 	return &timingReader{ContentReader: r, trace: t, timing: record}
 }
@@ -195,12 +200,13 @@ func (r *timingReader) Read(p []byte) (int, error) {
 	}
 	if n > 0 && r.timing.FirstByteMS < 0 {
 		r.timing.Offset = off
-		r.timing.FirstByteMS = float64(time.Since(r.trace.start).Microseconds()) / 1000
+		elapsed := time.Since(r.trace.start)
+		r.timing.FirstByteMS = milliseconds(elapsed)
 		if _, exists := r.trace.marks["first_media_bytes"]; !exists {
-			r.trace.marks["first_media_bytes"] = r.timing.FirstByteMS
+			r.trace.marks["first_media_bytes"] = elapsed
 		}
 	}
-	r.timing.ReadMS += float64(time.Since(start).Microseconds()) / 1000
+	r.timing.ReadMS += milliseconds(time.Since(start))
 	r.timing.Bytes += int64(n)
 	if err != nil && err != io.EOF {
 		r.timing.Failure = permanentStreamFailure(err)
