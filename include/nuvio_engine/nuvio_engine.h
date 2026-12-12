@@ -264,6 +264,8 @@ NUVIO_ENGINE_API nuvio_engine_status nuvio_engine_create(
     nuvio_engine** engine
 );
 NUVIO_ENGINE_API void nuvio_engine_destroy(nuvio_engine* engine);
+/* Adds for the same pending torrent share discovery. Metadata-ready or error
+ * events identify the individual add request by request_id. */
 NUVIO_ENGINE_API nuvio_engine_status nuvio_engine_add_torrent(
     nuvio_engine* engine,
     const nuvio_engine_torrent_request* request,
