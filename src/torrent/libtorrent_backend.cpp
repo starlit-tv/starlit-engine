@@ -52,6 +52,8 @@ namespace {
 constexpr std::size_t maximum_session_state_size = 4 * 1024 * 1024;
 constexpr std::size_t maximum_resume_state_size = 16 * 1024 * 1024;
 constexpr std::size_t maximum_pending_disk_reclaims = 256;
+constexpr std::size_t maximum_pending_metadata_torrents = 32;
+constexpr std::size_t maximum_metadata_requests_per_torrent = 32;
 constexpr int peer_connect_timeout_seconds = 3;
 constexpr int peer_handshake_timeout_seconds = 20;
 constexpr int peer_reconnect_floor_seconds = 4;
@@ -325,7 +327,7 @@ public:
         TorrentInput input,
         const std::string&
     ) override {
-        const auto metadata_started_at = std::chrono::steady_clock::now();
+        const MetadataRequest request{request_id, std::chrono::steady_clock::now()};
         const auto source_type = input.type;
         auto source_params = input.type == TorrentInputType::magnet
             ? lt::parse_magnet_uri(input.magnet_uri)
@@ -338,48 +340,27 @@ public:
 
         const auto existing = handles_.find(id);
         if (existing != handles_.end() && existing->second.is_valid()) {
-            activate_torrent(id, existing->second);
-            if (existing->second.status().has_metadata &&
-                !stream_bridge_->has_stream_for_torrent(id)) {
-                mark_warm(id);
-            }
-            auto* context = existing->second.userdata().get<RequestContext>();
-            if (context != nullptr) {
-                context->request_id = request_id;
-                context->metadata_started_at = metadata_started_at;
-            }
-            queued_events_.push_back({
-                BackendEventType::torrent_added,
-                request_id,
-                id,
-                {},
-                {},
-            });
-            if (existing->second.status().has_metadata) {
-                RequestContext request_context{};
-                request_context.request_id = request_id;
-                request_context.torrent_id = id;
-                request_context.metadata_source = MetadataSource::live;
-                request_context.metadata_started_at = metadata_started_at;
-                queued_events_.push_back(metadata_event(
-                    existing->second,
-                    &request_context,
-                    MetadataSource::live
-                ));
-            }
+            add_existing_torrent(id, existing->second, request, source_params);
+            return;
+        }
+        const auto pending = std::ranges::find_if(pending_, [&id](const auto& entry) {
+            return entry.second->torrent_id == id;
+        });
+        if (pending != pending_.end()) {
+            auto& context = *pending->second;
+            add_metadata_request(context, request);
+            context.discovery.append(source_params);
             return;
         }
 
-        std::vector<std::string> source_trackers(
-            source_params.trackers.begin(),
-            source_params.trackers.end()
-        );
-        const auto provided_metadata = source_params.ti;
         auto params = std::move(source_params);
         auto metadata_source = source_type == TorrentInputType::torrent_data
             ? MetadataSource::provided
             : MetadataSource::cold;
         if (auto resume = load_resume_state(id); resume.has_value()) {
+            DiscoveryHints source_discovery;
+            source_discovery.append(params);
+            const auto provided_metadata = params.ti;
             params = std::move(*resume);
             if (memory_store_) {
                 params.have_pieces.clear();
@@ -395,11 +376,13 @@ public:
             } else {
                 metadata_source = MetadataSource::cold;
             }
-            for (const auto& tracker : source_trackers) {
-                if (std::ranges::find(params.trackers, tracker) == params.trackers.end()) {
-                    params.trackers.push_back(tracker);
-                }
-            }
+            source_discovery.merge_into(params);
+        }
+        if (!params.ti && pending_.size() + static_cast<std::size_t>(
+                std::ranges::count_if(active_, [](const auto& entry) {
+                    return !entry.second->metadata_requests.empty();
+                })) >= maximum_pending_metadata_torrents) {
+            throw std::runtime_error("too many torrents waiting for metadata");
         }
         params.save_path = prepare_payload_path(id).string();
         if (piece_files_) {
@@ -410,10 +393,9 @@ public:
         params.flags &= ~lt::torrent_flags::auto_managed;
         params.flags &= ~lt::torrent_flags::paused;
         auto context = std::make_unique<RequestContext>();
-        context->request_id = request_id;
         context->torrent_id = id;
         context->metadata_source = metadata_source;
-        context->metadata_started_at = metadata_started_at;
+        context->metadata_requests.push_back(request);
         touch_disk_cache(id);
         params.userdata = context.get();
         auto* context_key = context.get();
@@ -496,6 +478,9 @@ public:
             throw;
         }
         pending_resume_saves_.erase(context);
+        if (context != nullptr) {
+            fail_metadata_requests(*context, "metadata request cancelled by torrent removal", queued_events_);
+        }
         touch_disk_cache(id);
         warm_since_.erase(id);
         quiesced_torrents_.erase(id);
@@ -890,13 +875,58 @@ public:
     }
 
 private:
+    struct MetadataRequest {
+        std::uint64_t id = 0;
+        std::chrono::steady_clock::time_point started_at{};
+    };
+
+    struct DiscoveryHints {
+        std::vector<lt::announce_entry> trackers;
+        std::vector<lt::tcp::endpoint> peers;
+
+        void append(const lt::add_torrent_params& params) {
+            for (std::size_t index = 0; index < params.trackers.size(); ++index) {
+                auto tracker = lt::announce_entry(params.trackers[index]);
+                if (index < params.tracker_tiers.size()) {
+                    tracker.tier = static_cast<std::uint8_t>(
+                        std::clamp(params.tracker_tiers[index], 0, 255)
+                    );
+                }
+                trackers.push_back(std::move(tracker));
+            }
+            peers.insert(peers.end(), params.peers.begin(), params.peers.end());
+        }
+
+        void merge_into(lt::add_torrent_params& params) const {
+            if (!trackers.empty()) {
+                params.tracker_tiers.resize(params.trackers.size(), 0);
+                for (const auto& tracker : trackers) {
+                    if (std::ranges::find(params.trackers, tracker.url) == params.trackers.end()) {
+                        params.trackers.push_back(tracker.url);
+                        params.tracker_tiers.push_back(tracker.tier);
+                    }
+                }
+            }
+            params.peers.insert(params.peers.end(), peers.begin(), peers.end());
+        }
+
+        void apply_to(const lt::torrent_handle& handle) const {
+            for (const auto& tracker : trackers) {
+                handle.add_tracker(tracker);
+            }
+            for (const auto& peer : peers) {
+                handle.connect_peer(peer);
+            }
+        }
+    };
+
     struct RequestContext {
-        std::uint64_t request_id = 0;
         std::string torrent_id;
         bool metadata_emitted = false;
         bool explicitly_removed = false;
         MetadataSource metadata_source = MetadataSource::cold;
-        std::chrono::steady_clock::time_point metadata_started_at{};
+        std::vector<MetadataRequest> metadata_requests;
+        DiscoveryHints discovery;
     };
 
     struct PendingPrepare {
@@ -1096,6 +1126,10 @@ private:
         for (const auto& [id, handle] : handles_) {
             if (id == requested_id || !handle.is_valid() ||
                 stream_bridge_->has_stream_for_torrent(id)) {
+                continue;
+            }
+            const auto context = active_.find(id);
+            if (context != active_.end() && !context->second->metadata_requests.empty()) {
                 continue;
             }
             try {
@@ -1910,28 +1944,61 @@ private:
         return event;
     }
 
-    static BackendEvent metadata_event(
+    static void add_metadata_request(RequestContext& context, const MetadataRequest& request) {
+        if (context.metadata_requests.size() >= maximum_metadata_requests_per_torrent) {
+            throw std::runtime_error("too many requests waiting for this torrent's metadata");
+        }
+        context.metadata_requests.push_back(request);
+    }
+
+    void add_existing_torrent(
+        const std::string& id,
         const lt::torrent_handle& handle,
-        const RequestContext* const context,
-        const MetadataSource source
+        const MetadataRequest& request,
+        const lt::add_torrent_params& params
+    ) {
+        auto* context = handle.userdata().get<RequestContext>();
+        const auto metadata = handle.torrent_file();
+        if (!metadata && context != nullptr) {
+            add_metadata_request(*context, request);
+        }
+        activate_torrent(id, handle);
+        queued_events_.push_back({BackendEventType::torrent_added, request.id, id, {}, {}});
+        if (!metadata) {
+            DiscoveryHints hints;
+            hints.append(params);
+            hints.apply_to(handle);
+            return;
+        }
+        if (context == nullptr) {
+            queued_events_.push_back(metadata_event(id, request, MetadataSource::live, metadata.get()));
+        } else {
+            publish_metadata(handle, *metadata, *context, queued_events_);
+            queued_events_.push_back(metadata_event(id, request, MetadataSource::live));
+        }
+    }
+
+    static BackendEvent metadata_event(
+        const std::string& id,
+        const MetadataRequest& request,
+        const MetadataSource source,
+        const lt::torrent_info* const metadata = nullptr
     ) {
         BackendEvent event{
             BackendEventType::metadata_ready,
-            context == nullptr ? 0 : context->request_id,
-            torrent_id(handle),
+            request.id,
+            id,
             {},
             {},
         };
-        const auto elapsed = context == nullptr ||
-                context->metadata_started_at == std::chrono::steady_clock::time_point{}
+        const auto elapsed = request.started_at == std::chrono::steady_clock::time_point{}
             ? std::int64_t{0}
             : std::chrono::duration_cast<std::chrono::milliseconds>(
-                  std::chrono::steady_clock::now() - context->metadata_started_at
+                  std::chrono::steady_clock::now() - request.started_at
               ).count();
         event.message = "metadata_source=" + std::string(metadata_source_name(source)) +
             " metadata_elapsed_ms=" + std::to_string(std::max<std::int64_t>(elapsed, 0));
-        const auto metadata = handle.torrent_file();
-        if (!metadata) {
+        if (metadata == nullptr) {
             return event;
         }
         const auto& storage = metadata->files();
@@ -1946,18 +2013,53 @@ private:
         return event;
     }
 
+    void publish_metadata(
+        const lt::torrent_handle& handle,
+        const lt::torrent_info& metadata,
+        RequestContext& context,
+        std::vector<BackendEvent>& events
+    ) {
+        if (!stream_bridge_->has_stream_for_torrent(context.torrent_id)) {
+            mark_warm(context.torrent_id);
+        }
+        if (context.metadata_emitted) {
+            return;
+        }
+        context.metadata_emitted = true;
+        bool include_files = true;
+        for (const auto& request : context.metadata_requests) {
+            events.push_back(metadata_event(
+                context.torrent_id, request, context.metadata_source, include_files ? &metadata : nullptr
+            ));
+            include_files = false;
+        }
+        if (include_files) {
+            events.push_back(metadata_event(context.torrent_id, {}, context.metadata_source, &metadata));
+        }
+        context.metadata_requests.clear();
+        if (context.metadata_source != MetadataSource::restored) {
+            request_resume_save(handle, lt::torrent_handle::save_info_dict);
+        }
+    }
+
+    static void fail_metadata_requests(
+        RequestContext& context,
+        const std::string& message,
+        std::vector<BackendEvent>& events
+    ) {
+        for (const auto& request : context.metadata_requests) {
+            events.push_back({BackendEventType::torrent_error, request.id, context.torrent_id, message, {}});
+        }
+        context.metadata_requests.clear();
+    }
+
     void handle_added(const lt::add_torrent_alert& alert, std::vector<BackendEvent>& events) {
         disk_cache_dirty_ = true;
         auto* context = alert.params.userdata.get<RequestContext>();
-        const auto request_id = context == nullptr ? 0 : context->request_id;
         if (alert.error) {
-            events.push_back({
-                BackendEventType::torrent_error,
-                request_id,
-                {},
-                alert.error.message(),
-                {},
-            });
+            if (context != nullptr) {
+                fail_metadata_requests(*context, alert.error.message(), events);
+            }
             pending_.erase(context);
             return;
         }
@@ -1985,22 +2087,15 @@ private:
                 }
             }
         }
-        events.push_back({BackendEventType::torrent_added, request_id, id, {}, {}});
-        // A torrent that is added but never streamed has no stream to stop, so
-        // nothing else would ever start its warm timer.
-        if (alert.handle.status().has_metadata &&
-            !stream_bridge_->has_stream_for_torrent(id)) {
-            mark_warm(id);
-        }
-        if (alert.handle.status().has_metadata && context != nullptr && !context->metadata_emitted) {
-            context->metadata_emitted = true;
-            events.push_back(metadata_event(
-                alert.handle,
-                context,
-                context->metadata_source
-            ));
-            if (context->metadata_source != MetadataSource::restored) {
-                request_resume_save(alert.handle, lt::torrent_handle::save_info_dict);
+        if (context != nullptr) {
+            for (const auto& request : context->metadata_requests) {
+                events.push_back({BackendEventType::torrent_added, request.id, id, {}, {}});
+            }
+            if (const auto metadata = alert.handle.torrent_file()) {
+                publish_metadata(alert.handle, *metadata, *context, events);
+            } else {
+                context->discovery.apply_to(alert.handle);
+                context->discovery = {};
             }
         }
         if (discard_pending_context) {
@@ -2013,25 +2108,21 @@ private:
         std::vector<BackendEvent>& events
     ) {
         auto* context = alert.handle.userdata().get<RequestContext>();
-        const auto id = torrent_id(alert.handle);
-        if (!stream_bridge_->has_stream_for_torrent(id)) {
-            mark_warm(id);
+        if (const auto metadata = alert.handle.torrent_file();
+            metadata && context != nullptr && !context->explicitly_removed) {
+            publish_metadata(alert.handle, *metadata, *context, events);
         }
-        if (context != nullptr && context->metadata_emitted) {
-            return;
-        }
-        if (context != nullptr) {
-            context->metadata_emitted = true;
-        }
-        events.push_back(metadata_event(alert.handle, context, MetadataSource::cold));
-        request_resume_save(alert.handle, lt::torrent_handle::save_info_dict);
     }
 
     void handle_error(const lt::torrent_error_alert& alert, std::vector<BackendEvent>& events) {
         auto* context = alert.handle.userdata().get<RequestContext>();
+        if (context != nullptr && !context->metadata_requests.empty()) {
+            fail_metadata_requests(*context, alert.error.message(), events);
+            return;
+        }
         events.push_back({
             BackendEventType::torrent_error,
-            context == nullptr || context->metadata_emitted ? 0 : context->request_id,
+            0,
             torrent_id(alert.handle),
             alert.error.message(),
             {},
