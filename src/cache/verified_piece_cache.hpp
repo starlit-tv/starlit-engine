@@ -76,6 +76,7 @@ private:
         std::list<PieceCacheKey>::iterator recency;
     };
 
+    VerifiedPiece touch(const Entry& entry);
     void erase(std::unordered_map<PieceCacheKey, Entry, PieceCacheKeyHash>::iterator entry);
     static void increment(std::uint64_t& counter);
 

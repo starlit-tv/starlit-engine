@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <utility>
 
 namespace nuvio::scheduler {
 namespace {
@@ -87,8 +88,6 @@ StreamDemandPlan build_stream_demand_plan(
         }
     }
 
-    std::map<std::uint32_t, PriorityClass> combined;
-    merge_schedule(combined, focused_schedule);
     const auto index_bytes = std::min(
         std::max(window.tail_bytes, focused.file_size / 64),
         focused.file_size
@@ -97,9 +96,24 @@ StreamDemandPlan build_stream_demand_plan(
     // FIFO peers cannot retract bytes already queued on the wire, so admitting
     // speculative head downloads during this transition delays the requested
     // range even when the reader can consume unverified blocks.
-    const bool defer_head = result.cold;
-    if (!defer_head && window.tail_bytes > 0 &&
-        focused.range.start >= focused.file_size - index_bytes) {
+    const bool include_head = !result.cold && window.tail_bytes > 0 &&
+        focused.range.start >= focused.file_size - index_bytes;
+    // The rank sort groups all blocked readers at the end. With no other
+    // reader or index probe, the plan already has unique pieces in order.
+    const bool another_reader = demands.size() > 1 &&
+        demands[demands.size() - 2].kind == DemandKind::reader;
+    if (!include_head && !another_reader) {
+        for (const auto& priority : focused_schedule) {
+            if (priority.priority > PriorityClass::critical) break;
+            result.deadline_order.push_back(priority.piece);
+        }
+        result.pieces = std::move(focused_schedule);
+        return result;
+    }
+
+    std::map<std::uint32_t, PriorityClass> combined;
+    merge_schedule(combined, focused_schedule);
+    if (include_head) {
         const auto head_bytes = std::min(
             critical_bytes + window.playback_bytes,
             focused.file_size

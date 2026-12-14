@@ -25,9 +25,13 @@ VerifiedPiece VerifiedPieceCache::get(const PieceCacheKey& key) {
         increment(misses_);
         return {};
     }
-    recency_.splice(recency_.begin(), recency_, found->second.recency);
+    return touch(found->second);
+}
+
+VerifiedPiece VerifiedPieceCache::touch(const Entry& entry) {
+    recency_.splice(recency_.begin(), recency_, entry.recency);
     increment(hits_);
-    return found->second.data;
+    return entry.data;
 }
 
 std::vector<VerifiedPiece> VerifiedPieceCache::following(
@@ -44,7 +48,7 @@ std::vector<VerifiedPiece> VerifiedPieceCache::following(
         if (found == entries_.end() || found->second.data.size() > byte_budget) {
             break;
         }
-        result.push_back(get(next));
+        result.push_back(touch(found->second));
         byte_budget -= result.back().size();
     }
     std::ranges::reverse(result);

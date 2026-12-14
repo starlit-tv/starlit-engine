@@ -27,6 +27,25 @@ class NuvioEngineLifecycleTest {
     private val streamId = "2".repeat(64)
 
     @Test
+    fun submissionWakesIdleLoopBeforeNextPeriodicPoll() = runTest {
+        val api = FakeNuvioNativeApi()
+        val engine = createEngine(api)
+        try {
+            runCurrent()
+            advanceTimeBy(1)
+            val added = async { engine.addMagnet("magnet:?xt=urn:btih:first") }
+            runCurrent()
+            api.enqueue(nativeEvent(type = 2, requestId = 1, torrentId = torrentId))
+            advanceTimeBy(4)
+            runCurrent()
+            assertTrue(added.isCompleted)
+            assertEquals(torrentId, added.await())
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
     fun commandsCorrelateByRequestIdAndIgnoreIntermediateEvents() = runTest {
         val api = FakeNuvioNativeApi()
         val engine = createEngine(api)

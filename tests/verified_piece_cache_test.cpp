@@ -96,3 +96,15 @@ NUVIO_TEST("verified cache batches only consecutive immutable snapshots within t
     NUVIO_EXPECT_TRUE(cache.following({"torrent", 0}, 4, 20).empty());
     NUVIO_EXPECT_EQ(std::string(run.back().bytes().begin(), run.back().bytes().end()), std::string("bbbb"));
 }
+
+NUVIO_TEST("batched hits promote only the pieces inside the byte budget") {
+    nuvio::cache::VerifiedPieceCache cache(8);
+    cache.put({"torrent", 1}, bytes("aaaa"));
+    cache.put({"torrent", 2}, bytes("bbbb"));
+    NUVIO_EXPECT_EQ(cache.following({"torrent", 0}, 2, 4).size(), std::size_t(1));
+    NUVIO_EXPECT_EQ(cache.stats().hits, std::uint64_t(1));
+    NUVIO_EXPECT_EQ(cache.stats().misses, std::uint64_t(0));
+    cache.put({"torrent", 3}, bytes("cccc"));
+    NUVIO_EXPECT_TRUE(cache.contains({"torrent", 1}));
+    NUVIO_EXPECT_TRUE(!cache.contains({"torrent", 2}));
+}
