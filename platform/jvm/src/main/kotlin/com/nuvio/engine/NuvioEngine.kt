@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -43,6 +45,7 @@ public class NuvioEngine private constructor(
     @Volatile private var pollFailure: Throwable? = null
     private val scopeJob = SupervisorJob()
     private val scope = CoroutineScope(scopeJob + dispatcher)
+    private val commandWake = Channel<Unit>(Channel.CONFLATED)
     private val pendingCommands = ConcurrentHashMap<Long, PendingCommand>()
     private val mutableEvents = MutableSharedFlow<NuvioEvent>(
         extraBufferCapacity = 128,
@@ -57,6 +60,7 @@ public class NuvioEngine private constructor(
     private val eventLoop = scope.launch {
         try {
             var nextStatsSampleNanos = 0L
+            var fastPolls = 0
             while (currentCoroutineContext().isActive) {
                 while (true) {
                     val event = synchronized(nativeLock) {
@@ -69,7 +73,16 @@ public class NuvioEngine private constructor(
                     sampleStats()
                     nextStatsSampleNanos = now + STATS_SAMPLE_INTERVAL_NANOSECONDS
                 }
-                delay(EVENT_POLL_INTERVAL_MILLISECONDS)
+                // Wake immediately on submission. Bound the short polling burst
+                // so a slow magnet cannot keep the device in a busy loop.
+                if (fastPolls > 0 && pendingCommands.isNotEmpty()) {
+                    fastPolls--
+                    delay(3L)
+                } else if (withTimeoutOrNull(EVENT_POLL_INTERVAL_MILLISECONDS) {
+                        commandWake.receive()
+                    } != null) {
+                    fastPolls = 12
+                }
             }
         } catch (error: Throwable) {
             if (error !is CancellationException) {
@@ -275,6 +288,7 @@ public class NuvioEngine private constructor(
             }
             result.requestId
         }
+        commandWake.trySend(Unit)
         return try {
             pending.completion.await()
         } finally {

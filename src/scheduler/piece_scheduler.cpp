@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <limits>
-#include <map>
 #include <stdexcept>
 
 namespace nuvio::scheduler {
@@ -15,41 +14,6 @@ std::uint64_t saturating_add(const std::uint64_t left, const std::uint64_t right
         return std::numeric_limits<std::uint64_t>::max();
     }
     return left + right;
-}
-
-http::ByteRange extend_from(
-    const std::uint64_t start,
-    const std::uint64_t additional_bytes,
-    const std::uint64_t file_size
-) {
-    const auto exclusive_end = std::min(saturating_add(start, additional_bytes), file_size);
-    return {start, exclusive_end > start ? exclusive_end - 1 : start};
-}
-
-void add_range(
-    std::map<std::uint32_t, PriorityClass>& priorities,
-    const ScheduleRequest& request,
-    const http::ByteRange range,
-    const PriorityClass priority
-) {
-    if (request.file_size == 0 || range.start >= request.file_size) {
-        return;
-    }
-    const auto clamped_end = std::min(range.end, request.file_size - 1);
-    const auto absolute_start = saturating_add(request.file_offset, range.start);
-    const auto absolute_end = saturating_add(request.file_offset, clamped_end);
-    const auto first_piece = absolute_start / request.piece_size;
-    const auto last_piece = absolute_end / request.piece_size;
-    if (last_piece > std::numeric_limits<std::uint32_t>::max()) {
-        throw std::overflow_error("piece index exceeds 32-bit libtorrent range");
-    }
-    for (auto piece = first_piece; piece <= last_piece; ++piece) {
-        const auto index = static_cast<std::uint32_t>(piece);
-        const auto existing = priorities.find(index);
-        if (existing == priorities.end() || priority < existing->second) {
-            priorities[index] = priority;
-        }
-    }
 }
 
 }
@@ -93,40 +57,47 @@ std::vector<PiecePriority> build_piece_schedule(const ScheduleRequest& request) 
         throw std::invalid_argument("demand must intersect the selected file");
     }
 
-    std::map<std::uint32_t, PriorityClass> priorities;
-    add_range(priorities, request, request.demand, PriorityClass::blocking);
+    // Exclusive boundaries must represent UINT32_MAX + 1. Adjacent ranges
+    // can share an edge piece, which belongs to the more urgent range.
+    const auto piece_at = [&](const std::uint64_t position) {
+        const auto piece = saturating_add(request.file_offset, position) / request.piece_size;
+        if (piece > std::numeric_limits<std::uint32_t>::max()) {
+            throw std::overflow_error("piece index exceeds 32-bit libtorrent range");
+        }
+        return piece;
+    };
+    const auto first = piece_at(request.demand.start);
+    auto end = std::min(request.demand.end, request.file_size - 1);
+    const auto blocking_end = piece_at(end) + 1;
+    const auto advance = [&](const std::uint64_t bytes) {
+        end = std::min(saturating_add(end, bytes), request.file_size - 1);
+        return piece_at(end) + 1;
+    };
+    const auto critical_end = advance(request.critical_bytes);
+    const auto playback_end = advance(request.playback_bytes);
+    const auto ahead_end = advance(request.readahead_bytes);
 
-    auto next_start = std::min(saturating_add(request.demand.end, 1), request.file_size);
-    if (next_start < request.file_size && request.critical_bytes > 0) {
-        const auto range = extend_from(next_start, request.critical_bytes, request.file_size);
-        add_range(priorities, request, range, PriorityClass::critical);
-        next_start = std::min(saturating_add(range.end, 1), request.file_size);
-    }
-    if (next_start < request.file_size && request.playback_bytes > 0) {
-        const auto range = extend_from(next_start, request.playback_bytes, request.file_size);
-        add_range(priorities, request, range, PriorityClass::playback);
-        next_start = std::min(saturating_add(range.end, 1), request.file_size);
-    }
-    if (next_start < request.file_size && request.readahead_bytes > 0) {
-        const auto range = extend_from(next_start, request.readahead_bytes, request.file_size);
-        add_range(priorities, request, range, PriorityClass::readahead);
-    }
-    if (request.metadata_tail_bytes > 0) {
-        const auto tail_size = std::min(request.metadata_tail_bytes, request.file_size);
-        add_range(
-            priorities,
-            request,
-            {request.file_size - tail_size, request.file_size - 1},
-            PriorityClass::metadata_tail
-        );
-    }
+    // A tail seek can leave metadata on both sides of the playback span.
+    const auto tail_size = std::min(request.metadata_tail_bytes, request.file_size);
+    const auto tail_end = tail_size ? piece_at(request.file_size - 1) + 1 : ahead_end;
+    const auto tail = tail_size ? piece_at(request.file_size - tail_size) : tail_end;
+    const auto ahead_stop = std::clamp(tail, playback_end, ahead_end);
+    const auto prefix = std::min(first, tail);
+    const auto suffix = std::max(playback_end, tail);
 
     std::vector<PiecePriority> schedule;
-    schedule.reserve(priorities.size());
-    for (const auto& [piece, priority] : priorities) {
-        schedule.push_back({piece, priority});
-    }
-    std::ranges::stable_sort(schedule, {}, &PiecePriority::priority);
+    schedule.reserve((ahead_stop - prefix) + (tail_end - suffix));
+    const auto append = [&](std::uint64_t begin, std::uint64_t stop, PriorityClass priority) {
+        for (auto piece = begin; piece < stop; ++piece) {
+            schedule.push_back({static_cast<std::uint32_t>(piece), priority});
+        }
+    };
+    append(first, blocking_end, PriorityClass::blocking);
+    append(blocking_end, critical_end, PriorityClass::critical);
+    append(critical_end, playback_end, PriorityClass::playback);
+    append(prefix, first, PriorityClass::metadata_tail);
+    append(suffix, tail_end, PriorityClass::metadata_tail);
+    append(playback_end, ahead_stop, PriorityClass::readahead);
     return schedule;
 }
 

@@ -116,3 +116,21 @@ NUVIO_TEST("schedule ordering is urgency first") {
     NUVIO_EXPECT_EQ(schedule.front().priority, PriorityClass::blocking);
     NUVIO_EXPECT_EQ(schedule.back().priority, PriorityClass::metadata_tail);
 }
+
+NUVIO_TEST("metadata surrounds a misaligned seek and supersedes read-ahead") {
+    const auto schedule = build_piece_schedule({1, 64, 8, {16, 23}, 8, 8, 24, 64});
+    const std::vector<PiecePriority> expected{
+        {2, PriorityClass::blocking}, {3, PriorityClass::blocking},
+        {4, PriorityClass::critical}, {5, PriorityClass::playback},
+        {0, PriorityClass::metadata_tail}, {1, PriorityClass::metadata_tail},
+        {6, PriorityClass::metadata_tail}, {7, PriorityClass::metadata_tail},
+        {8, PriorityClass::metadata_tail},
+    };
+    NUVIO_EXPECT_EQ(schedule, expected);
+}
+
+NUVIO_TEST("exclusive schedule boundary includes the last representable piece") {
+    const auto schedule = build_piece_schedule({UINT32_MAX - 1ULL, 2, 1, {0, 0}, 0, 0, 1, 0});
+    NUVIO_EXPECT_EQ(schedule.size(), std::size_t(2));
+    NUVIO_EXPECT_EQ(schedule.back().piece, UINT32_MAX);
+}
