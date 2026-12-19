@@ -9,6 +9,7 @@
 #include "security/random_bytes.hpp"
 #include "storage/payload_reader.hpp"
 #include "storage/range_release.hpp"
+#include "torrent/file_progress.hpp"
 #include "torrent/verified_memory_reader.hpp"
 
 #include <libtorrent/posix_disk_io.hpp>
@@ -1923,7 +1924,7 @@ struct LibtorrentStreamBridge::Impl {
             ready != last_ready_pieces.end()) {
             result.last_ready_piece = ready->second;
         }
-        if (route.file_size == 0 || !route.handle.is_valid() ||
+        if (route.file_size == 0 || route.piece_size == 0 || !route.handle.is_valid() ||
             !route.handle.in_session()) {
             return result;
         }
@@ -1941,6 +1942,20 @@ struct LibtorrentStreamBridge::Impl {
                 return result;
             }
             const auto status = route.handle.status(lt::torrent_handle::query_pieces);
+            const auto torrent_size = metadata->total_size();
+            if (route.piece_size == static_cast<std::uint32_t>(metadata->piece_length()) &&
+                torrent_size >= 0 && file_end <= static_cast<std::uint64_t>(torrent_size)) {
+                const auto bits = static_cast<std::uint64_t>(status.pieces.size());
+                const auto bytes = static_cast<std::size_t>(bits / 8 + (bits % 8 != 0));
+                const auto progress = file_progress(
+                    route.file_offset, route.file_size, route.piece_size,
+                    {status.pieces.data(), bytes}, bits, status.is_seeding
+                );
+                result.contiguous_ready_bytes = progress.contiguous_ready_bytes;
+                result.verified_file_bytes = progress.verified_file_bytes;
+                return result;
+            }
+            // Keep the existing per-piece accounting for inconsistent geometry.
             bool contiguous = true;
             for (auto piece = first_piece; piece <= last_piece; ++piece) {
                 const auto piece_number = static_cast<int>(piece);
