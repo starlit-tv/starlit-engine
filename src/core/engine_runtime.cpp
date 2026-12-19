@@ -447,7 +447,7 @@ void EngineRuntime::refresh_stats() {
 }
 
 void EngineRuntime::push_event(torrent::BackendEvent backend_event) {
-    if (backend_event.type == torrent::BackendEventType::metadata_ready) {
+    if (backend_event.type == torrent::BackendEventType::metadata_ready && !backend_event.files.empty()) {
         std::lock_guard lock(metadata_mutex_);
         files_.insert_or_assign(backend_event.torrent_id, std::move(backend_event.files));
     } else if (backend_event.type == torrent::BackendEventType::torrent_removed) {

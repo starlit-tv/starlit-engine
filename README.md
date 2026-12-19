@@ -19,6 +19,8 @@ The Go/CGO sidecar turns NZB sources into seekable loopback HTTP streams. It has
 
 The current engine supports one prepared stream per torrent. Preparing another stream for the same torrent replaces the previous route. Download clients must check HTTP status, content range, expected length, and completion before treating a file as complete. No comparative performance or device qualification is claimed.
 
+Cold magnets keep discovering peers while other torrents are added. When several requests share a pending magnet, each receives its own completion event and newly supplied trackers and peers join the same lookup. Pending metadata is limited to 32 cold torrents per engine and 32 requests per pending torrent. Remove a torrent to cancel its outstanding requests.
+
 ### Stream policies
 
 | Mode | C flags | Android / JVM | Swift |
