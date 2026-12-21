@@ -915,7 +915,8 @@ private:
                 handle.add_tracker(tracker);
             }
             for (const auto& peer : peers) {
-                handle.connect_peer(peer);
+                // Magnet endpoints carry no peer transport flags.
+                handle.connect_peer(peer, lt::peer_info::resume_data, {});
             }
         }
     };
