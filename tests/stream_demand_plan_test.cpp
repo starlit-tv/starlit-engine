@@ -368,3 +368,13 @@ NUVIO_TEST("cold tail reads defer speculative head pieces") {
     NUVIO_EXPECT_EQ(priority_for(concurrent, 0), std::optional(PriorityClass::blocking));
     NUVIO_EXPECT_TRUE(!priority_for(concurrent, 1).has_value());
 }
+
+NUVIO_TEST("ready cursor preserves ascending critical deadlines alongside an anchor") {
+    auto cursor = demand(2, 7);
+    cursor.kind = DemandKind::ready_reader;
+    auto anchor = demand(3, 32);
+    anchor.kind = DemandKind::anchor;
+    const auto plan = build_stream_demand_plan({anchor, cursor}, window);
+    NUVIO_EXPECT_EQ(plan.deadline_order, (std::vector<std::uint32_t>{7, 8, 9}));
+    NUVIO_EXPECT_EQ(plan.pieces.front().priority, PriorityClass::critical);
+}

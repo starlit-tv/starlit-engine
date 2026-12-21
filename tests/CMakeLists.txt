@@ -20,6 +20,7 @@ add_executable(
     disk_cache_manager_test.cpp
     ${PROJECT_SOURCE_DIR}/src/cache/disk_cache_manager.cpp
     engine_api_test.cpp
+    file_progress_test.cpp
     file_selection_test.cpp
     ${PROJECT_SOURCE_DIR}/src/torrent/file_selection.cpp
     piece_scheduler_test.cpp

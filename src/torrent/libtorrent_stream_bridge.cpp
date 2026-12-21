@@ -9,6 +9,7 @@
 #include "security/random_bytes.hpp"
 #include "storage/payload_reader.hpp"
 #include "storage/range_release.hpp"
+#include "torrent/file_progress.hpp"
 #include "torrent/verified_memory_reader.hpp"
 
 #include <libtorrent/posix_disk_io.hpp>
@@ -340,7 +341,7 @@ struct LibtorrentStreamBridge::Impl {
 
     struct CurrentSchedule {
         lt::torrent_handle handle;
-        std::map<std::uint32_t, scheduler::PriorityClass> priorities;
+        std::vector<scheduler::PiecePriority> priorities;
         std::vector<std::uint32_t> deadline_order;
         std::uint64_t focused_demand_id = 0;
         std::uint64_t revision = 0;
@@ -1415,7 +1416,6 @@ struct LibtorrentStreamBridge::Impl {
     }
 
     void recompute_schedule(const std::string& id) {
-        std::map<std::uint32_t, scheduler::PriorityClass> combined;
         std::optional<lt::torrent_handle> handle;
         std::vector<scheduler::StreamDemand> demands;
         for (const auto& [demand_id, demand] : active_demands) {
@@ -1472,12 +1472,13 @@ struct LibtorrentStreamBridge::Impl {
         scheduler::StreamDemandPlan plan;
         try {
             plan = scheduler::build_stream_demand_plan(std::move(demands), window);
-            for (const auto& priority : plan.pieces) {
-                combined.insert_or_assign(priority.piece, priority.priority);
-            }
+            // The plan is unique but urgency-ordered. Use physical order
+            // for linear comparisons as the window advances.
+            std::ranges::sort(plan.pieces, {}, &scheduler::PiecePriority::piece);
         } catch (...) {
             return;
         }
+        auto& combined = plan.pieces;
         const auto bulk_only = torrent_is_bulk(id);
         if (!plan.deadline_order.empty() && bulk_only) {
             plan.deadline_order.clear();
@@ -1565,10 +1566,12 @@ struct LibtorrentStreamBridge::Impl {
                 }
             } else {
                 std::vector<std::pair<lt::piece_index_t, lt::download_priority_t>> updates;
-                updates.reserve(previous->second.priorities.size() + combined.size());
-                for (const auto& [piece, priority] : previous->second.priorities) {
-                    static_cast<void>(priority);
-                    if (!combined.contains(piece)) {
+                const auto& prior = previous->second.priorities;
+                auto next = combined.begin();
+                for (const auto& old : prior) {
+                    const auto piece = old.piece;
+                    while (next != combined.end() && next->piece < piece) ++next;
+                    if (next == combined.end() || next->piece != piece) {
                         updates.emplace_back(
                             lt::piece_index_t(static_cast<int>(piece)),
                             // Keep any already-written blocks reusable, but
@@ -1578,12 +1581,13 @@ struct LibtorrentStreamBridge::Impl {
                         );
                     }
                 }
+                auto old = prior.begin();
                 for (const auto& [piece, priority] : combined) {
-                    const auto old = previous->second.priorities.find(piece);
-                    if (old == previous->second.priorities.end() ||
-                        std::ranges::find(retired, piece) != retired.end() ||
-                        download_priority_for(old->second, previous->second.cold) !=
-                            download_priority_for(priority, plan.cold)) {
+                    while (old != prior.end() && old->piece < piece) ++old;
+                    if (old == prior.end() || old->piece != piece ||
+                        download_priority_for(old->priority, previous->second.cold) !=
+                            download_priority_for(priority, plan.cold) ||
+                        std::ranges::find(retired, piece) != retired.end()) {
                         updates.emplace_back(
                             lt::piece_index_t(static_cast<int>(piece)),
                             download_priority_for(priority, plan.cold)
@@ -1832,9 +1836,11 @@ struct LibtorrentStreamBridge::Impl {
     static std::vector<std::uint32_t> blocking_pieces_of(const CurrentSchedule& schedule) {
         std::vector<std::uint32_t> result;
         for (const auto piece : schedule.deadline_order) {
-            const auto priority = schedule.priorities.find(piece);
-            if (priority != schedule.priorities.end() &&
-                priority->second == scheduler::PriorityClass::blocking) {
+            const auto priority = std::ranges::lower_bound(
+                schedule.priorities, piece, {}, &scheduler::PiecePriority::piece
+            );
+            if (priority != schedule.priorities.end() && priority->piece == piece &&
+                priority->priority == scheduler::PriorityClass::blocking) {
                 result.push_back(piece);
             }
         }
@@ -1918,7 +1924,7 @@ struct LibtorrentStreamBridge::Impl {
             ready != last_ready_pieces.end()) {
             result.last_ready_piece = ready->second;
         }
-        if (route.file_size == 0 || !route.handle.is_valid() ||
+        if (route.file_size == 0 || route.piece_size == 0 || !route.handle.is_valid() ||
             !route.handle.in_session()) {
             return result;
         }
@@ -1936,6 +1942,20 @@ struct LibtorrentStreamBridge::Impl {
                 return result;
             }
             const auto status = route.handle.status(lt::torrent_handle::query_pieces);
+            const auto torrent_size = metadata->total_size();
+            if (route.piece_size == static_cast<std::uint32_t>(metadata->piece_length()) &&
+                torrent_size >= 0 && file_end <= static_cast<std::uint64_t>(torrent_size)) {
+                const auto bits = static_cast<std::uint64_t>(status.pieces.size());
+                const auto bytes = static_cast<std::size_t>(bits / 8 + (bits % 8 != 0));
+                const auto progress = file_progress(
+                    route.file_offset, route.file_size, route.piece_size,
+                    {status.pieces.data(), bytes}, bits, status.is_seeding
+                );
+                result.contiguous_ready_bytes = progress.contiguous_ready_bytes;
+                result.verified_file_bytes = progress.verified_file_bytes;
+                return result;
+            }
+            // Keep the existing per-piece accounting for inconsistent geometry.
             bool contiguous = true;
             for (auto piece = first_piece; piece <= last_piece; ++piece) {
                 const auto piece_number = static_cast<int>(piece);
