@@ -110,6 +110,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NUVIO_ENGINE_BUILD_SHARED)
             "LINKER:--exclude-libs,ALL"
             "LINKER:-z,defs"
             "LINKER:-z,relro,-z,now"
+            # See keep_library_loaded() in src/core/engine.cpp.
+            "LINKER:-z,nodelete"
     )
 endif()
 if(APPLE AND NUVIO_ENGINE_BUILD_SHARED)

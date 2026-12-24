@@ -1,5 +1,6 @@
 _nuvio_engine_add_torrent
 _nuvio_engine_api_version
+_nuvio_engine_cancel_wait
 _nuvio_engine_config_init_sized
 _nuvio_engine_create
 _nuvio_engine_destroy
@@ -21,3 +22,4 @@ _nuvio_engine_stream_request_init_sized
 _nuvio_engine_stream_stats_init_sized
 _nuvio_engine_torrent_request_init_sized
 _nuvio_engine_version_string
+_nuvio_engine_wait_event

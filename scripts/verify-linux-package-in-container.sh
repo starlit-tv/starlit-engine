@@ -60,6 +60,7 @@ if readelf -d "$library" | grep -E 'RPATH|RUNPATH' >/dev/null; then
 fi
 readelf -lW "$library" | grep -E 'GNU_RELRO' >/dev/null || fail "GNU RELRO is missing"
 readelf -d "$library" | grep -E 'BIND_NOW|FLAGS.*NOW' >/dev/null || fail "immediate binding is missing"
+readelf -d "$library" | grep -E 'NODELETE' >/dev/null || fail "library can be unloaded under a running name lookup"
 if readelf -d "$library" | grep -E 'TEXTREL' >/dev/null; then
     fail "shared library contains text relocations"
 fi
@@ -81,6 +82,7 @@ fi
 expected_symbols=$(cat <<'EOF'
 nuvio_engine_add_torrent
 nuvio_engine_api_version
+nuvio_engine_cancel_wait
 nuvio_engine_config_init_sized
 nuvio_engine_create
 nuvio_engine_destroy
@@ -102,6 +104,7 @@ nuvio_engine_stream_request_init_sized
 nuvio_engine_stream_stats_init_sized
 nuvio_engine_torrent_request_init_sized
 nuvio_engine_version_string
+nuvio_engine_wait_event
 EOF
 )
 actual_symbols=$(

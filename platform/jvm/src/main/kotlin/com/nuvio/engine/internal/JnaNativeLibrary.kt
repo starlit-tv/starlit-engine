@@ -27,6 +27,8 @@ internal interface JnaNativeLibrary : Library {
         requestId: LongByReference,
     ): Int
     fun nuvio_engine_poll_event(engine: Pointer?, event: NativeEventStructure): Int
+    fun nuvio_engine_wait_event(engine: Pointer?, timeoutMilliseconds: Int): Int
+    fun nuvio_engine_cancel_wait(engine: Pointer?): Int
     fun nuvio_engine_get_file_count(
         engine: Pointer?,
         torrentId: Pointer?,

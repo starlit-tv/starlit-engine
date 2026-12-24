@@ -34,6 +34,9 @@ internal interface NuvioNativeApi {
     fun addMagnet(handle: Long, magnetUri: String): NativeCommandResult
     fun addTorrent(handle: Long, torrentData: ByteArray): NativeCommandResult
     fun pollEvent(handle: Long): NativeEvent?
+    /** Blocks until an event can be polled, the timeout expires or waiting is cancelled. */
+    fun waitEvent(handle: Long, timeoutMilliseconds: Int)
+    fun cancelWait(handle: Long)
     fun files(handle: Long, torrentId: String): NativeFilesResult
     fun prepareStream(
         handle: Long,

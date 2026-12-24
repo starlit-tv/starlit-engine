@@ -8,13 +8,8 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -22,13 +17,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.withTimeoutOrNull
 
 public class NuvioEngine private constructor(
     initialHandle: Long,
@@ -43,9 +34,6 @@ public class NuvioEngine private constructor(
     private var nativeHandle: Long = initialHandle
     @Volatile
     private var pollFailure: Throwable? = null
-    private val scopeJob = SupervisorJob()
-    private val scope = CoroutineScope(scopeJob + dispatcher)
-    private val commandWake = Channel<Unit>(Channel.CONFLATED)
     private val pendingCommands = ConcurrentHashMap<Long, PendingCommand>()
     private val mutableEvents = MutableSharedFlow<NuvioEvent>(
         extraBufferCapacity = 128,
@@ -57,39 +45,40 @@ public class NuvioEngine private constructor(
     public val events: Flow<NuvioEvent> = mutableEvents.asSharedFlow()
     public val stats: StateFlow<NuvioEngineStats> = mutableStats.asStateFlow()
 
-    private val eventLoop = scope.launch {
+    // Blocks in native code between events, so an idle engine does not wake the
+    // device. Must stay below every property the event loop uses.
+    private val eventThread = Thread(::runEventLoop, "starlit-engine-events").apply {
+        isDaemon = true
+        start()
+    }
+
+    private fun runEventLoop() {
         try {
-            var nextStatsSampleNanos = 0L
-            var fastPolls = 0
-            while (currentCoroutineContext().isActive) {
+            var nextStatsSampleNanos = System.nanoTime()
+            while (true) {
                 while (true) {
                     val payload = synchronized(nativeLock) {
-                        if (nativeHandle == 0L) null else NativeBridge.nativePollEvent(nativeHandle)
+                        if (nativeHandle == 0L) return
+                        NativeBridge.nativePollEvent(nativeHandle)
                     } ?: break
                     processEvent(payload)
                 }
 
                 val now = System.nanoTime()
-                if (now >= nextStatsSampleNanos) {
+                if (now - nextStatsSampleNanos >= 0L) {
                     sampleStats()
-                    nextStatsSampleNanos = now + 1_000_000_000L
+                    nextStatsSampleNanos = now + STATS_SAMPLE_INTERVAL_NANOSECONDS
                 }
-                // Wake immediately on submission. Bound the short polling burst
-                // so a slow magnet cannot keep the device in a busy loop.
-                if (fastPolls > 0 && pendingCommands.isNotEmpty()) {
-                    fastPolls--
-                    delay(3L)
-                } else if (withTimeoutOrNull(EVENT_POLL_INTERVAL_MILLISECONDS) {
-                        commandWake.receive()
-                    } != null) {
-                    fastPolls = 12
-                }
+                val handle = synchronized(nativeLock) { nativeHandle }
+                if (handle == 0L) return
+                // Outside the lock, so commands are not held up. close() waits
+                // for this thread before it destroys the handle.
+                val timeout = (nextStatsSampleNanos - now) / 1_000_000L
+                NativeBridge.nativeWaitEvent(handle, timeout.toInt().coerceAtLeast(1))
             }
         } catch (error: Throwable) {
-            if (error !is CancellationException) {
-                pollFailure = error
-                failPending(error)
-            }
+            pollFailure = error
+            failPending(error)
         }
     }
 
@@ -295,7 +284,6 @@ public class NuvioEngine private constructor(
     }
 
     override fun close() {
-        scope.cancel()
         val handle = synchronized(nativeLock) {
             val current = nativeHandle
             nativeHandle = 0L
@@ -304,11 +292,28 @@ public class NuvioEngine private constructor(
         if (handle == 0L) {
             return
         }
+        NativeBridge.nativeCancelWait(handle)
+        awaitEventThread()
         pendingCommands.values.forEach { pending ->
             pending.completion.cancel()
         }
         pendingCommands.clear()
         NativeBridge.nativeDestroy(handle)
+    }
+
+    private fun awaitEventThread() {
+        // Closing from an event callback: this thread is not waiting in native code.
+        if (Thread.currentThread() === eventThread) return
+        var interrupted = false
+        while (true) {
+            try {
+                eventThread.join()
+                break
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
     }
 
     private suspend fun awaitCommand(
@@ -325,7 +330,6 @@ public class NuvioEngine private constructor(
             pendingCommands[id] = pending
             id
         }
-        commandWake.trySend(Unit)
         return try {
             pending.completion.await()
         } finally {
@@ -446,7 +450,7 @@ public class NuvioEngine private constructor(
 
     public companion object {
         private const val STATUS_OK = 0
-        private const val EVENT_POLL_INTERVAL_MILLISECONDS = 20L
+        private const val STATS_SAMPLE_INTERVAL_NANOSECONDS = 1_000_000_000L
         private const val NATIVE_STATS_VALUE_COUNT = 53
         private const val NATIVE_STREAM_STATS_VALUE_COUNT = 17
         private const val MAXIMUM_MAGNET_BYTES = 16 * 1024

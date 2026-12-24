@@ -36,6 +36,8 @@ public:
         std::uint64_t& request_id
     );
     [[nodiscard]] nuvio_engine_status poll_event(nuvio_engine_event& event);
+    [[nodiscard]] nuvio_engine_status wait_event(std::chrono::milliseconds timeout);
+    void cancel_wait();
     [[nodiscard]] nuvio_engine_status get_file_count(
         const std::string& torrent_id,
         std::size_t& file_count
@@ -107,6 +109,8 @@ private:
     std::condition_variable command_ready_;
     std::deque<Command> commands_;
     std::mutex event_mutex_;
+    std::condition_variable event_ready_;
+    bool event_wait_cancelled_ = false;
     std::deque<nuvio_engine_event> events_;
     std::mutex metadata_mutex_;
     std::unordered_map<std::string, std::vector<torrent::TorrentFileInfo>> files_;

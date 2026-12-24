@@ -81,6 +81,8 @@ function(nuvio_engine_add_libtorrent)
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/libtorrent-2.0.12-starlit-stream-frontier.patch"
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/libtorrent-2.0.12-starlit-memory-eviction.patch"
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/libtorrent-2.0.12-starlit-playback-request-window.patch"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/libtorrent-2.0.12-starlit-parallel-dns.patch"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/libtorrent-2.0.12-starlit-udp-tracker-stop.patch"
     )
     set(
         nuvio_libtorrent_patch_files
@@ -104,6 +106,8 @@ function(nuvio_engine_add_libtorrent)
         "src/torrent.cpp"
         "src/torrent.cpp"
         "src/peer_connection.cpp"
+        "src/resolver.cpp"
+        "src/tracker_manager.cpp"
     )
     set(
         nuvio_libtorrent_patch_sentinels
@@ -127,6 +131,8 @@ function(nuvio_engine_add_libtorrent)
         "starlit_preserve_wanted"
         "starlit_release_memory"
         "starlit_playback_queue_limit"
+        "starlit_lookups"
+        "starlit_close_udp_requests"
     )
     list(LENGTH nuvio_libtorrent_patches nuvio_libtorrent_patch_count)
     math(EXPR nuvio_libtorrent_last_patch "${nuvio_libtorrent_patch_count} - 1")

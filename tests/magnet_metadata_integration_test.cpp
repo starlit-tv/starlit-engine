@@ -4,13 +4,16 @@
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/ip/udp.hpp>
 #include <boost/asio/write.hpp>
 #include <libtorrent/hasher.hpp>
 #include <libtorrent/hex.hpp>
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <thread>
 #include <unordered_set>
 
@@ -144,6 +147,54 @@ private:
     tcp::socket socket_;
 };
 
+// Answers BEP 15 connect and announce requests, and never the stop event.
+class UdpTracker {
+public:
+    UdpTracker() : socket_(io_, {asio::ip::address_v4::loopback(), 0}) {
+        socket_.non_blocking(true);
+    }
+
+    [[nodiscard]] std::string url() const {
+        return "udp://127.0.0.1:" + std::to_string(socket_.local_endpoint().port()) + "/announce";
+    }
+
+    // Returns the event of the next announce: 2 is "started", 3 is "stopped".
+    int await_announce() {
+        int event = -1;
+        eventually([&] {
+            std::array<char, 2048> packet{};
+            asio::ip::udp::endpoint sender;
+            boost::system::error_code error;
+            const auto size = socket_.receive_from(asio::buffer(packet), sender, 0, error);
+            if (error || size < 16) {
+                return false;
+            }
+            const std::string transaction(packet.data() + 12, 4);
+            const auto action = packet[11];
+            if (action == 0) {
+                reply(std::string(4, '\0') + transaction + "connect!", sender);
+                return false;
+            }
+            event = packet[83];
+            if (event != 3) {
+                // Interval 1800, no leechers, one seed, no peers.
+                const std::string body("\0\0\x07\x08\0\0\0\0\0\0\0\x01", 12);
+                reply(std::string("\0\0\0\x01", 4) + transaction + body, sender);
+            }
+            return true;
+        }, "the tracker was not announced to");
+        return event;
+    }
+
+private:
+    void reply(const std::string& bytes, const asio::ip::udp::endpoint& receiver) {
+        socket_.send_to(asio::buffer(bytes), receiver);
+    }
+
+    asio::io_context io_;
+    asio::ip::udp::socket socket_;
+};
+
 class TestEngine {
 public:
     TestEngine()
@@ -165,6 +216,19 @@ public:
         engine_.reset();
         std::error_code ignored;
         std::filesystem::remove_all(directory_, ignored);
+    }
+
+    void await_tracker_reply() {
+        eventually([&] {
+            nuvio_engine_stats stats{};
+            nuvio_engine_stats_init(&stats);
+            return nuvio_engine_get_stats(engine_.get(), &stats) == NUVIO_ENGINE_STATUS_OK &&
+                stats.tracker_reply_events != 0;
+        }, "the tracker reply was not processed");
+    }
+
+    void close() {
+        engine_.reset();
     }
 
     std::uint64_t add(const std::string& magnet_or_data) {
@@ -240,4 +304,18 @@ NUVIO_TEST("a second magnet supplies direct peers to an already pending metadata
     peer.send_metadata();
     engine.await(NUVIO_ENGINE_EVENT_TORRENT_METADATA_READY, {first, second});
     engine.check_file_count(peer.magnet());
+}
+
+NUVIO_TEST("closing tells UDP trackers to stop without waiting for a reply that cannot arrive") {
+    TestEngine engine;
+    UdpTracker tracker;
+    const auto info = info_dictionary("tracked.mp4");
+    engine.add("magnet:?xt=urn:btih:" + lt::aux::to_hex(info_hash(info)) + "&tr=" + tracker.url());
+    NUVIO_EXPECT_EQ(tracker.await_announce(), 2);
+    engine.await_tracker_reply();
+    const auto started = Clock::now();
+    engine.close();
+    const auto elapsed = Clock::now() - started;
+    NUVIO_EXPECT_EQ(tracker.await_announce(), 3);
+    NUVIO_EXPECT_TRUE(elapsed < 1500ms);
 }

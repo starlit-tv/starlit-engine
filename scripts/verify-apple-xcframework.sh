@@ -109,6 +109,8 @@ api_symbols=(
     _nuvio_engine_destroy
     _nuvio_engine_add_torrent
     _nuvio_engine_poll_event
+    _nuvio_engine_wait_event
+    _nuvio_engine_cancel_wait
     _nuvio_engine_get_file_count
     _nuvio_engine_get_file
     _nuvio_engine_prepare_stream

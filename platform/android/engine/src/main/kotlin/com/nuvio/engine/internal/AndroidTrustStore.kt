@@ -55,9 +55,10 @@ internal object AndroidTrustStore {
                     }
                     output.write(endCertificate)
                 }
-                output.fd.sync()
             }
             check(written > 0) { "Android trust store contains no X.509 certificates" }
+            // No fsync: the bundle is rewritten before every engine creation, so a
+            // copy damaged by power loss is never read.
             Os.rename(temporary.absolutePath, destination.absolutePath)
         } finally {
             if (temporary.exists()) {

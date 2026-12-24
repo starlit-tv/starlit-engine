@@ -45,8 +45,9 @@ if(NUVIO_ENGINE_ENABLE_LIBTORRENT)
             disk_cache_policy_integration_test.cpp
             libtorrent_stream_picker_test.cpp
             magnet_metadata_integration_test.cpp
+            libtorrent_resolver_test.cpp
     )
-    target_link_libraries(nuvio_engine_tests PRIVATE torrent-rasterbar)
+    target_link_libraries(nuvio_engine_tests PRIVATE torrent-rasterbar ${CMAKE_DL_LIBS})
     if(APPLE)
         target_sources(
             nuvio_engine_tests

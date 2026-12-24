@@ -25,6 +25,9 @@ internal object NativeBridge {
     external fun nativeAddMagnet(handle: Long, magnetUri: String): LongArray
     external fun nativeAddTorrentData(handle: Long, torrentData: ByteArray): LongArray
     external fun nativePollEvent(handle: Long): NativeEventPayload?
+    /** Blocks until an event can be polled, the timeout expires or waiting is cancelled. */
+    external fun nativeWaitEvent(handle: Long, timeoutMilliseconds: Int)
+    external fun nativeCancelWait(handle: Long)
     external fun nativeGetFiles(handle: Long, torrentId: String): NativeFilesPayload
     external fun nativePrepareStream(
         handle: Long,
