@@ -81,6 +81,7 @@ fi
 expected_symbols=$(cat <<'EOF'
 nuvio_engine_add_torrent
 nuvio_engine_api_version
+nuvio_engine_cancel_wait
 nuvio_engine_config_init_sized
 nuvio_engine_create
 nuvio_engine_destroy
@@ -102,6 +103,7 @@ nuvio_engine_stream_request_init_sized
 nuvio_engine_stream_stats_init_sized
 nuvio_engine_torrent_request_init_sized
 nuvio_engine_version_string
+nuvio_engine_wait_event
 EOF
 )
 actual_symbols=$(

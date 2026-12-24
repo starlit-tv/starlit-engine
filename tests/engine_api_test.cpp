@@ -455,7 +455,61 @@ NUVIO_TEST("torrent submission reports backend availability asynchronously") {
     nuvio_engine_destroy(engine);
 }
 
+NUVIO_TEST("waiting for an event validates its engine, times out and can be cancelled") {
+    NUVIO_EXPECT_EQ(nuvio_engine_wait_event(nullptr, 0), NUVIO_ENGINE_STATUS_INVALID_ARGUMENT);
+    NUVIO_EXPECT_EQ(nuvio_engine_cancel_wait(nullptr), NUVIO_ENGINE_STATUS_INVALID_ARGUMENT);
+
+    EngineTestDirectories directories;
+    nuvio_engine_config config;
+    nuvio_engine_config_init(&config);
+    directories.apply(config);
+    nuvio_engine* engine = nullptr;
+    NUVIO_EXPECT_EQ(nuvio_engine_create(&config, &engine), NUVIO_ENGINE_STATUS_OK);
+
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    NUVIO_EXPECT_EQ(nuvio_engine_wait_event(engine, 50), NUVIO_ENGINE_STATUS_NO_EVENT);
+    NUVIO_EXPECT_TRUE(Clock::now() - started >= std::chrono::milliseconds(50));
+
+    nuvio_engine_status cancelled_wait = NUVIO_ENGINE_STATUS_OK;
+    const auto cancelled_at = Clock::now();
+    std::thread waiter([&] {
+        cancelled_wait = nuvio_engine_wait_event(engine, 30'000);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    NUVIO_EXPECT_EQ(nuvio_engine_cancel_wait(engine), NUVIO_ENGINE_STATUS_OK);
+    waiter.join();
+    NUVIO_EXPECT_EQ(cancelled_wait, NUVIO_ENGINE_STATUS_NO_EVENT);
+    // Cancelling is permanent, so a wait that starts late cannot block a close.
+    NUVIO_EXPECT_EQ(nuvio_engine_wait_event(engine, 30'000), NUVIO_ENGINE_STATUS_NO_EVENT);
+    NUVIO_EXPECT_TRUE(Clock::now() - cancelled_at < std::chrono::seconds(10));
+    nuvio_engine_destroy(engine);
+}
+
 #if defined(NUVIO_ENGINE_EXPECT_LIBTORRENT)
+NUVIO_TEST("waiting for an event returns once it can be polled without consuming it") {
+    EngineTestDirectories directories;
+    nuvio_engine_config config;
+    nuvio_engine_config_init(&config);
+    directories.apply(config);
+    nuvio_engine* engine = nullptr;
+    NUVIO_EXPECT_EQ(nuvio_engine_create(&config, &engine), NUVIO_ENGINE_STATUS_OK);
+
+    nuvio_engine_torrent_request request;
+    nuvio_engine_torrent_request_init(&request);
+    request.magnet_uri = "magnet:?xt=urn:btih:not-a-valid-hash";
+    std::uint64_t request_id = 0;
+    NUVIO_EXPECT_EQ(nuvio_engine_add_torrent(engine, &request, &request_id), NUVIO_ENGINE_STATUS_OK);
+    NUVIO_EXPECT_EQ(nuvio_engine_wait_event(engine, 10'000), NUVIO_ENGINE_STATUS_OK);
+    NUVIO_EXPECT_EQ(nuvio_engine_wait_event(engine, 0), NUVIO_ENGINE_STATUS_OK);
+    nuvio_engine_event event;
+    nuvio_engine_event_init(&event);
+    NUVIO_EXPECT_EQ(nuvio_engine_poll_event(engine, &event), NUVIO_ENGINE_STATUS_OK);
+    NUVIO_EXPECT_EQ(event.request_id, request_id);
+    NUVIO_EXPECT_EQ(nuvio_engine_wait_event(engine, 0), NUVIO_ENGINE_STATUS_NO_EVENT);
+    nuvio_engine_destroy(engine);
+}
+
 NUVIO_TEST("valid magnet produces a canonical correlated torrent event") {
     EngineTestDirectories directories;
     nuvio_engine_config config;

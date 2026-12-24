@@ -631,6 +631,24 @@ nuvio_engine_status nuvio_engine_poll_event(
     return NUVIO_ENGINE_STATUS_OK;
 }
 
+nuvio_engine_status nuvio_engine_wait_event(
+    nuvio_engine* const engine,
+    const std::uint32_t timeout_milliseconds
+) {
+    if (engine == nullptr) {
+        return NUVIO_ENGINE_STATUS_INVALID_ARGUMENT;
+    }
+    return engine->runtime->wait_event(std::chrono::milliseconds(timeout_milliseconds));
+}
+
+nuvio_engine_status nuvio_engine_cancel_wait(nuvio_engine* const engine) {
+    if (engine == nullptr) {
+        return NUVIO_ENGINE_STATUS_INVALID_ARGUMENT;
+    }
+    engine->runtime->cancel_wait();
+    return NUVIO_ENGINE_STATUS_OK;
+}
+
 nuvio_engine_status nuvio_engine_stop_stream(
     nuvio_engine* const engine,
     const char* const stream_id,

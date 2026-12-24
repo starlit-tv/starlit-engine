@@ -208,6 +208,24 @@ nuvio_engine_status EngineRuntime::poll_event(nuvio_engine_event& event) {
     return NUVIO_ENGINE_STATUS_OK;
 }
 
+nuvio_engine_status EngineRuntime::wait_event(const std::chrono::milliseconds timeout) {
+    std::unique_lock lock(event_mutex_);
+    event_ready_.wait_for(lock, timeout, [this] {
+        return event_wait_cancelled_ || !events_.empty();
+    });
+    return event_wait_cancelled_ || events_.empty()
+        ? NUVIO_ENGINE_STATUS_NO_EVENT
+        : NUVIO_ENGINE_STATUS_OK;
+}
+
+void EngineRuntime::cancel_wait() {
+    {
+        std::lock_guard lock(event_mutex_);
+        event_wait_cancelled_ = true;
+    }
+    event_ready_.notify_all();
+}
+
 nuvio_engine_stats EngineRuntime::get_stats() {
     std::lock_guard lock(stats_mutex_);
     return stats_;
@@ -488,13 +506,16 @@ void EngineRuntime::push_event(torrent::BackendEvent backend_event) {
     copy_text(event.stream_id, backend_event.stream_id);
     copy_text(event.stream_url, backend_event.stream_url);
 
-    std::lock_guard lock(event_mutex_);
-    if (events_.size() >= event_capacity_) {
-        events_.pop_front();
-        ++dropped_events_;
+    {
+        std::lock_guard lock(event_mutex_);
+        if (events_.size() >= event_capacity_) {
+            events_.pop_front();
+            ++dropped_events_;
+        }
+        event.dropped_events = dropped_events_;
+        events_.push_back(event);
     }
-    event.dropped_events = dropped_events_;
-    events_.push_back(event);
+    event_ready_.notify_all();
 }
 
 }

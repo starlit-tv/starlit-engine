@@ -275,6 +275,16 @@ NUVIO_ENGINE_API nuvio_engine_status nuvio_engine_poll_event(
     nuvio_engine* engine,
     nuvio_engine_event* event
 );
+/* Blocks until an event can be polled (OK) or the timeout expires or waiting
+ * was cancelled (NO_EVENT). Does not consume the event. Call it from a thread
+ * that may block, instead of polling on a timer. */
+NUVIO_ENGINE_API nuvio_engine_status nuvio_engine_wait_event(
+    nuvio_engine* engine,
+    uint32_t timeout_milliseconds
+);
+/* Ends the current wait and makes every later one return immediately. No thread
+ * may still be inside nuvio_engine_wait_event when the engine is destroyed. */
+NUVIO_ENGINE_API nuvio_engine_status nuvio_engine_cancel_wait(nuvio_engine* engine);
 NUVIO_ENGINE_API nuvio_engine_status nuvio_engine_get_file_count(
     nuvio_engine* engine,
     const char* torrent_id,
