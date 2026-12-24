@@ -70,3 +70,13 @@ Derived from Nuvio Engine, licensed under the [GNU General Public License v3.0 o
 Clients may set `nuvio_engine_config.connection_limit` (0 for profile default, 1?200 to lower it); the size-versioned configuration keeps older callers compatible. The JVM binding exposes `connectionLimit`. The cap applies to the whole native session and is never higher than its selected profile.
 
 A prepared loopback stream also accepts `GET <stream-url>/cache` with an explicit byte range. It returns at most 1 MiB of contiguous, already hash-verified data (206), or 416 when no requested prefix is available. The read never schedules new pieces, changes playback priorities, or advances delivery counters. Only one cache reader runs at once; a concurrent cache request receives 503. The route shares the original stream token and is retired with it. This is intended for opportunistic local fingerprinting, not general downloads.
+
+### Waiting for events
+
+`nuvio_engine_wait_event` blocks until an event can be polled or its timeout expires, so a client does not have to poll on a timer. It does not consume the event. `nuvio_engine_cancel_wait` ends the current wait and every later one; call it before `nuvio_engine_destroy` and make sure no thread is still waiting. `nuvio_engine_poll_event` is unchanged, and clients that poll keep working. The Android and JVM wrappers use the blocking wait on their own daemon thread; the Apple wrapper still polls.
+
+### Finding metadata and closing quickly
+
+Host names are resolved in parallel, up to 24 at a time, so trackers whose names do not resolve no longer delay the others. While a torrent waits for metadata, new peers are tried at a higher rate within the session's connection limit, except on Apple platforms, where file descriptors are scarce. Closing sends the final tracker announcements without waiting for UDP replies, which cannot arrive once the sockets are closed; HTTP trackers get up to two seconds.
+
+Metadata of the 128 most recently used torrents is kept across restarts until the torrent is removed. Reclaiming the disk cache deletes payload data but not saved metadata.
