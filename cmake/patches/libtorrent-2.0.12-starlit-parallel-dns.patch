@@ -1,0 +1,169 @@
+diff --git a/include/libtorrent/aux_/resolver.hpp b/include/libtorrent/aux_/resolver.hpp
+--- a/include/libtorrent/aux_/resolver.hpp
++++ b/include/libtorrent/aux_/resolver.hpp
+@@ -43,0 +44 @@
++#include <memory>
+@@ -56,0 +58,3 @@
++	~resolver();
++	resolver(resolver const&) = delete;
++	resolver& operator=(resolver const&) = delete;
+@@ -86,5 +90,5 @@
+-	// all lookups in this resolver are aborted on shutdown.
+-	tcp::resolver m_resolver;
+-
+-	// lookups in this resolver are not aborted on shutdown
+-	tcp::resolver m_critical_resolver;
++	// Outstanding lookups, shared with the threads that perform them. Asio
++	// serves an io_context with one resolver thread, so a single name that
++	// does not answer would delay every name queued behind it.
++	struct starlit_lookups;
++	std::shared_ptr<starlit_lookups> m_lookups;
+diff --git a/src/resolver.cpp b/src/resolver.cpp
+--- a/src/resolver.cpp
++++ b/src/resolver.cpp
+@@ -37,0 +38,10 @@
++#include "libtorrent/aux_/disable_warnings_push.hpp"
++#include <boost/asio/executor_work_guard.hpp>
++#include "libtorrent/aux_/disable_warnings_pop.hpp"
++
++#include <algorithm>
++#include <deque>
++#include <mutex>
++#include <system_error>
++#include <thread>
++
+@@ -40,0 +51,87 @@
++namespace {
++	// enough for a full tracker list, so that names which never answer do not
++	// hold up the ones that do
++	constexpr int starlit_max_parallel_lookups = 24;
++}
++
++	// Lookups block in the system resolver and cannot be interrupted. The
++	// threads only share this state, never the resolver or its io_context, so
++	// closing the session does not have to wait for a name that is not
++	// answering. Threads exit as soon as there is nothing left to look up.
++	struct resolver::starlit_lookups
++	{
++		using handler_t = std::function<void(error_code const&, tcp::resolver::results_type const&)>;
++
++		struct lookup
++		{
++			lookup(io_context& ios, std::string h, bool const a, handler_t f)
++				: host(std::move(h)), abort_on_shutdown(a), handler(std::move(f))
++				, work(ios.get_executor())
++			{}
++
++			std::string const host;
++			bool const abort_on_shutdown;
++			// cleared once the result, or the cancellation, has been posted
++			handler_t handler;
++			// keeps the io_context running until then
++			boost::asio::executor_work_guard<io_context::executor_type> work;
++		};
++
++		// all members must be called with the mutex held
++
++		static void complete(lookup& l, error_code const& ec
++			, tcp::resolver::results_type const& ips)
++		{
++			if (!l.handler) return;
++			post(l.work.get_executor(), [h = std::move(l.handler), ec, ips] { h(ec, ips); });
++			l.handler = nullptr;
++			l.work.reset();
++		}
++
++		// drops the lookups for which pred() is true without waiting for them
++		template <typename Pred, typename Fun>
++		void drop(Pred pred, Fun fun)
++		{
++			for (auto& l : running)
++				if (pred(*l)) fun(*l);
++			for (auto& l : queued)
++				if (pred(*l)) fun(*l);
++			queued.erase(std::remove_if(queued.begin(), queued.end()
++				, [](std::shared_ptr<lookup> const& l) { return !l->handler; }), queued.end());
++		}
++
++		static void run(std::shared_ptr<starlit_lookups> const& self)
++		{
++			std::unique_lock<std::mutex> l(self->mutex);
++			while (!self->queued.empty())
++			{
++				auto const current = self->queued.front();
++				self->queued.pop_front();
++				self->running.push_back(current);
++				l.unlock();
++
++				error_code ec;
++				tcp::resolver::results_type ips;
++				try
++				{
++					// the port is ignored
++					io_context ios;
++					ips = tcp::resolver(ios).resolve(current->host, "80", ec);
++				}
++				catch (std::exception const&)
++				{
++					ec = boost::asio::error::no_recovery;
++				}
++
++				l.lock();
++				self->running.erase(std::find(self->running.begin(), self->running.end(), current));
++				complete(*current, ec, ips);
++			}
++			--self->num_threads;
++		}
++
++		std::mutex mutex;
++		std::deque<std::shared_ptr<lookup>> queued;
++		std::vector<std::shared_ptr<lookup>> running;
++		int num_threads = 0;
++	};
+@@ -47,2 +144 @@
+-		, m_resolver(ios)
+-		, m_critical_resolver(ios)
++		, m_lookups(std::make_shared<starlit_lookups>())
+@@ -52,0 +149,7 @@
++	resolver::~resolver()
++	{
++		std::lock_guard<std::mutex> l(m_lookups->mutex);
++		m_lookups->drop([](starlit_lookups::lookup const&) { return true; }
++			, [](starlit_lookups::lookup& e) { e.handler = nullptr; e.work.reset(); });
++	}
++
+@@ -189,2 +291,0 @@
+-		// the port is ignored
+-		using namespace std::placeholders;
+@@ -192 +293,9 @@
+-		if (flags & resolver_interface::abort_on_shutdown)
++		auto const l = std::make_shared<starlit_lookups::lookup>(m_ios, host
++			, bool(flags & resolver_interface::abort_on_shutdown)
++			, [this, host](error_code const& err, tcp::resolver::results_type const& ips)
++			{ on_lookup(err, ips, host); });
++
++		std::lock_guard<std::mutex> lock(m_lookups->mutex);
++		m_lookups->queued.push_back(l);
++		if (m_lookups->num_threads >= starlit_max_parallel_lookups) return;
++		try
+@@ -194,2 +303,2 @@
+-			m_resolver.async_resolve(host, "80", std::bind(&resolver::on_lookup, this, _1, _2
+-				, host));
++			std::thread(&starlit_lookups::run, m_lookups).detach();
++			++m_lookups->num_threads;
+@@ -197 +306 @@
+-		else
++		catch (std::system_error const&)
+@@ -199,2 +308,4 @@
+-			m_critical_resolver.async_resolve(host, "80", std::bind(&resolver::on_lookup, this, _1, _2
+-				, host));
++			// a running thread will get to it, unless there is none
++			if (m_lookups->num_threads > 0) return;
++			m_lookups->queued.pop_back();
++			starlit_lookups::complete(*l, boost::asio::error::no_recovery, {});
+@@ -206 +317,4 @@
+-		m_resolver.cancel();
++		std::lock_guard<std::mutex> l(m_lookups->mutex);
++		m_lookups->drop([](starlit_lookups::lookup const& e) { return e.abort_on_shutdown; }
++			, [](starlit_lookups::lookup& e)
++			{ starlit_lookups::complete(e, boost::asio::error::operation_aborted, {}); });

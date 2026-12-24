@@ -394,6 +394,42 @@ NUVIO_TEST("reclaim unloads a stopped torrent before evicting its payload") {
     nuvio_engine_destroy(engine);
 }
 
+NUVIO_TEST("startup keeps only the most recently used saved torrents") {
+    CachePolicyDirectories directories;
+    const auto torrent_id = [](const int index) {
+        auto id = std::to_string(index);
+        return std::string(40 - id.size(), '0') + id;
+    };
+    const auto resume_directory = directories.resume(torrent_id(0)).parent_path();
+    std::filesystem::create_directories(resume_directory);
+    const auto now = std::filesystem::file_time_type::clock::now();
+    const auto save = [now](const std::filesystem::path& path, const int minutes_ago) {
+        std::ofstream(path) << "saved";
+        std::filesystem::last_write_time(path, now - std::chrono::minutes(minutes_ago));
+    };
+    // The lower the index, the more recently used.
+    for (int index = 0; index < 130; ++index) {
+        save(directories.resume(torrent_id(index), index % 2 == 1), index + 1);
+    }
+    const auto unrelated = resume_directory / "notes.resume";
+    save(unrelated, 1000);
+
+    nuvio_engine_config config;
+    nuvio_engine_config_init(&config);
+    directories.apply(config);
+    nuvio_engine* engine = nullptr;
+    NUVIO_EXPECT_EQ(nuvio_engine_create(&config, &engine), NUVIO_ENGINE_STATUS_OK);
+    nuvio_engine_destroy(engine);
+
+    for (int index = 0; index < 130; ++index) {
+        NUVIO_EXPECT_EQ(
+            std::filesystem::exists(directories.resume(torrent_id(index), index % 2 == 1)),
+            index < 128
+        );
+    }
+    NUVIO_EXPECT_TRUE(std::filesystem::exists(unrelated));
+}
+
 NUVIO_TEST("shutdown trims payload of a streamed torrent to the disk cache budget") {
     CachePolicyDirectories directories;
     nuvio_engine_config config;

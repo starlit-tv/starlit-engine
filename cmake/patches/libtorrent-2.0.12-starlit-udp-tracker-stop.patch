@@ -1,0 +1,28 @@
+diff --git a/include/libtorrent/tracker_manager.hpp b/include/libtorrent/tracker_manager.hpp
+--- a/include/libtorrent/tracker_manager.hpp
++++ b/include/libtorrent/tracker_manager.hpp
+@@ -365,0 +366,4 @@
++		// Ends announces that can no longer be answered, because the UDP
++		// sockets they were sent from have been closed.
++		void starlit_close_udp_requests();
++
+diff --git a/src/session_impl.cpp b/src/session_impl.cpp
+--- a/src/session_impl.cpp
++++ b/src/session_impl.cpp
+@@ -1146,0 +1147,4 @@
++		// UDP trackers are only reachable through the sockets closed above.
++		// Waiting for them would hold up the shutdown for stop_tracker_timeout.
++		m_tracker_manager.starlit_close_udp_requests();
++
+diff --git a/src/tracker_manager.cpp b/src/tracker_manager.cpp
+--- a/src/tracker_manager.cpp
++++ b/src/tracker_manager.cpp
+@@ -435,0 +436,8 @@
++	void tracker_manager::starlit_close_udp_requests()
++	{
++		TORRENT_ASSERT(is_single_thread());
++		auto const conns = std::move(m_udp_conns);
++		m_udp_conns.clear();
++		for (auto const& c : conns) c.second->close();
++	}
++

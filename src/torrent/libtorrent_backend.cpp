@@ -17,6 +17,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -51,6 +52,7 @@ namespace {
 
 constexpr std::size_t maximum_session_state_size = 4 * 1024 * 1024;
 constexpr std::size_t maximum_resume_state_size = 16 * 1024 * 1024;
+constexpr std::size_t maximum_resume_files = 128;
 constexpr std::size_t maximum_pending_disk_reclaims = 256;
 constexpr std::size_t maximum_pending_metadata_torrents = 32;
 constexpr std::size_t maximum_metadata_requests_per_torrent = 32;
@@ -59,6 +61,8 @@ constexpr int peer_handshake_timeout_seconds = 20;
 constexpr int peer_reconnect_floor_seconds = 4;
 constexpr int piece_request_timeout_seconds = 4;
 constexpr int request_queue_seconds = 1;
+// Closing the session waits this long for HTTP trackers to take a stop event.
+constexpr int tracker_stop_timeout_seconds = 2;
 constexpr int maximum_outstanding_requests_per_peer = 64;
 // iOS blocks multicast (LSD) and the UPnP SSDP probe without the multicast
 // networking entitlement; they only produce failed sends there. NAT-PMP is
@@ -72,6 +76,12 @@ constexpr bool multicast_discovery_enabled = true;
 constexpr const char* dht_bootstrap_node_list =
     "dht.libtorrent.org:25401,router.bittorrent.com:6881,"
     "router.utorrent.com:6881,dht.transmissionbt.com:6881";
+#if defined(__APPLE__)
+// Pending attempts would use up the low descriptor limit.
+constexpr bool fast_metadata_connects_enabled = false;
+#else
+constexpr bool fast_metadata_connects_enabled = true;
+#endif
 constexpr int idle_session_tick_milliseconds = 500;
 constexpr int streaming_session_tick_milliseconds = 100;
 // iOS can kill the app without a shutdown call, so DHT state is saved often.
@@ -172,6 +182,7 @@ lt::settings_pack make_settings(const ProtocolBackendConfig& config) {
     settings.set_int(lt::settings_pack::torrent_connect_boost, profile.connect_boost);
     settings.set_int(lt::settings_pack::request_timeout, piece_request_timeout_seconds);
     settings.set_int(lt::settings_pack::request_queue_time, request_queue_seconds);
+    settings.set_int(lt::settings_pack::stop_tracker_timeout, tracker_stop_timeout_seconds);
     settings.set_int(lt::settings_pack::tick_interval, idle_session_tick_milliseconds);
     settings.set_bool(lt::settings_pack::enable_outgoing_utp, false);
     settings.set_int(lt::settings_pack::max_out_request_queue, profile.max_out_request_queue);
@@ -316,6 +327,37 @@ std::uint32_t bounded_count(const std::uint64_t value) {
     ));
 }
 
+// Keeps the most recently used saved torrents.
+void prune_resume_files(const std::filesystem::path& directory) {
+    struct ResumeFile {
+        std::filesystem::file_time_type last_use;
+        std::filesystem::path path;
+    };
+    std::vector<ResumeFile> files;
+    std::error_code error;
+    std::filesystem::directory_iterator entry(directory, error);
+    for (const std::filesystem::directory_iterator end; !error && entry != end;
+         entry.increment(error)) {
+        const auto name = entry->path().filename().string();
+        std::error_code entry_error;
+        if (!name.ends_with(".resume") || !is_canonical_torrent_id(name.substr(0, name.find('.'))) ||
+            entry->symlink_status(entry_error).type() != std::filesystem::file_type::regular) {
+            continue;
+        }
+        const auto last_use = entry->last_write_time(entry_error);
+        if (!entry_error) {
+            files.push_back({last_use, entry->path()});
+        }
+    }
+    if (files.size() <= maximum_resume_files) {
+        return;
+    }
+    std::ranges::sort(files, std::ranges::greater{}, &ResumeFile::last_use);
+    for (const auto& file : files | std::views::drop(maximum_resume_files)) {
+        std::filesystem::remove(file.path, error);
+    }
+}
+
 class LibtorrentBackend final : public ProtocolBackend {
 public:
     explicit LibtorrentBackend(const ProtocolBackendConfig& config)
@@ -378,10 +420,8 @@ public:
             }
             source_discovery.merge_into(params);
         }
-        if (!params.ti && pending_.size() + static_cast<std::size_t>(
-                std::ranges::count_if(active_, [](const auto& entry) {
-                    return !entry.second->metadata_requests.empty();
-                })) >= maximum_pending_metadata_torrents) {
+        if (!params.ti &&
+            pending_.size() + torrents_awaiting_metadata() >= maximum_pending_metadata_torrents) {
             throw std::runtime_error("too many torrents waiting for metadata");
         }
         params.save_path = prepare_payload_path(id).string();
@@ -556,7 +596,7 @@ public:
 
     bool has_latency_sensitive_work() const noexcept override {
         return !pending_.empty() || !pending_prepares_.empty() ||
-            stream_bridge_->has_waiting_readers();
+            torrents_awaiting_metadata() != 0 || stream_bridge_->has_waiting_readers();
     }
 
     std::chrono::milliseconds idle_wait_hint() override {
@@ -737,6 +777,7 @@ public:
         run_disk_cache_enforcement(events);
         request_telemetry_update();
         update_session_tick();
+        update_connect_rate();
         update_connection_caps();
         return events;
     }
@@ -995,6 +1036,11 @@ private:
           ),
           memory_store_(bootstrap.memory_store),
           session_(std::move(bootstrap.params)) {
+        try {
+            prune_resume_files(resume_directory_);
+        } catch (const std::exception&) {
+            // Saved torrents only save time, so they must not prevent startup.
+        }
         if (!bootstrap.diagnostic.empty()) {
             queued_events_.push_back({
                 BackendEventType::torrent_error,
@@ -1005,6 +1051,8 @@ private:
             });
         }
         connection_limit_ = effective_connection_limit(config);
+        connection_attempts_per_second_ =
+            torrent_profile_settings(config.torrent_profile).connection_attempts_per_second;
         stream_bridge_ = std::make_unique<LibtorrentStreamBridge>(
             config.listen_port,
             config.memory_cache_capacity_bytes,
@@ -1121,6 +1169,12 @@ private:
             });
             return std::nullopt;
         }
+    }
+
+    [[nodiscard]] std::size_t torrents_awaiting_metadata() const noexcept {
+        return static_cast<std::size_t>(std::ranges::count_if(active_, [](const auto& entry) {
+            return !entry.second->metadata_requests.empty();
+        }));
     }
 
     void focus_torrent(const std::string& requested_id) {
@@ -1792,6 +1846,24 @@ private:
         }
     }
 
+    // Trackers mostly return peers that are gone, so finding one that can send
+    // the metadata means trying many. connections_limit still bounds the open
+    // descriptors and libtorrent smooths the attempts, so only the wait shrinks.
+    void update_connect_rate() {
+        const auto awaiting_metadata = torrents_awaiting_metadata() > 0;
+        if (!fast_metadata_connects_enabled || shutting_down_ ||
+            awaiting_metadata == fast_connect_rate_) {
+            return;
+        }
+        lt::settings_pack settings;
+        settings.set_int(
+            lt::settings_pack::connection_speed,
+            awaiting_metadata ? connection_limit_ : connection_attempts_per_second_
+        );
+        session_.apply_settings(std::move(settings));
+        fast_connect_rate_ = awaiting_metadata;
+    }
+
     void update_session_tick() {
         if (shutting_down_) {
             return;
@@ -2287,6 +2359,7 @@ private:
     std::uint64_t seen_release_generation_ = 0;
     std::chrono::steady_clock::time_point last_disk_cache_scan_{};
     int connection_limit_ = 0;
+    int connection_attempts_per_second_ = 0;
     std::chrono::steady_clock::time_point last_peer_info_request_{};
     std::chrono::steady_clock::time_point next_warm_check_{};
     std::chrono::steady_clock::time_point next_disk_cache_check_ =
@@ -2296,6 +2369,7 @@ private:
     bool shutting_down_ = false;
     bool dht_ready_ = false;
     bool fast_session_tick_ = false;
+    bool fast_connect_rate_ = false;
     lt::session session_;
     std::unique_ptr<LibtorrentStreamBridge> stream_bridge_;
 };
