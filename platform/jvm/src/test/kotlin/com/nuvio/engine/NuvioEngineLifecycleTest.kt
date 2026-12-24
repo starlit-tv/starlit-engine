@@ -13,6 +13,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -40,6 +41,52 @@ class NuvioEngineLifecycleTest {
             runCurrent()
             assertTrue(added.isCompleted)
             assertEquals(torrentId, added.await())
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun idleEngineRarelyPollsForEvents() = runTest {
+        val api = FakeNuvioNativeApi()
+        val engine = createEngine(api)
+        try {
+            runCurrent()
+            val pollsBefore = api.pollCount
+            advanceTimeBy(10_000)
+            assertTrue(api.pollCount - pollsBefore <= 40, "polled ${api.pollCount - pollsBefore} times")
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun slowCommandCompletesPromptlyAfterALongWait() = runTest {
+        val api = FakeNuvioNativeApi()
+        val engine = createEngine(api)
+        try {
+            val added = async { engine.addMagnet("magnet:?xt=urn:btih:slow") }
+            runCurrent()
+            advanceTimeBy(30_000)
+            api.enqueue(nativeEvent(type = 2, requestId = 1, torrentId = torrentId))
+            advanceTimeBy(21)
+            assertTrue(added.isCompleted)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun idleEngineStillDeliversUnsolicitedEvents() = runTest {
+        val api = FakeNuvioNativeApi()
+        val engine = createEngine(api)
+        try {
+            val received = async { engine.events.first() }
+            advanceTimeBy(1_000)
+            api.enqueue(nativeEvent(type = 3, requestId = 0, torrentId = torrentId, message = "disk full"))
+            advanceTimeBy(251)
+            assertTrue(received.isCompleted)
+            assertEquals("disk full", received.await().message)
         } finally {
             engine.close()
         }

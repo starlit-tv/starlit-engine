@@ -78,9 +78,15 @@ public class NuvioEngine private constructor(
                 if (fastPolls > 0 && pendingCommands.isNotEmpty()) {
                     fastPolls--
                     delay(3L)
-                } else if (withTimeoutOrNull(EVENT_POLL_INTERVAL_MILLISECONDS) {
-                        commandWake.receive()
-                    } != null) {
+                    continue
+                }
+                // With no command waiting, only background torrent errors can arrive.
+                val pollInterval = if (pendingCommands.isEmpty()) {
+                    IDLE_EVENT_POLL_INTERVAL_MILLISECONDS
+                } else {
+                    EVENT_POLL_INTERVAL_MILLISECONDS
+                }
+                if (withTimeoutOrNull(pollInterval) { commandWake.receive() } != null) {
                     fastPolls = 12
                 }
             }
@@ -354,6 +360,7 @@ public class NuvioEngine private constructor(
     public companion object {
         private const val STATUS_OK = 0
         private const val EVENT_POLL_INTERVAL_MILLISECONDS = 20L
+        private const val IDLE_EVENT_POLL_INTERVAL_MILLISECONDS = 250L
         private const val STATS_SAMPLE_INTERVAL_NANOSECONDS = 1_000_000_000L
         private const val MAXIMUM_MAGNET_BYTES = 16 * 1024
         private const val MAXIMUM_TORRENT_BYTES = 4 * 1024 * 1024
