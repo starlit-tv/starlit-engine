@@ -20,6 +20,7 @@ internal class FakeNuvioNativeApi : NuvioNativeApi {
         NuvioStreamStats(0, 0, 0, 0, 0),
     )
     var pollError: Throwable? = null
+    var pollCount = 0
     var createdConfig: NuvioEngineConfig? = null
     val destroyedHandles = mutableListOf<Long>()
     val submittedMagnets = mutableListOf<String>()
@@ -66,6 +67,7 @@ internal class FakeNuvioNativeApi : NuvioNativeApi {
     }
 
     override fun pollEvent(handle: Long): NativeEvent? {
+        pollCount++
         pollError?.let { throw it }
         return synchronized(events) { events.pollFirst() }
     }
