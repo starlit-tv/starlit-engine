@@ -77,6 +77,6 @@ A prepared loopback stream also accepts `GET <stream-url>/cache` with an explici
 
 ### Finding metadata and closing quickly
 
-Host names are resolved in parallel, up to 24 at a time, so trackers whose names do not resolve no longer delay the others. While a torrent waits for metadata, new peers are tried at a higher rate within the session's connection limit, except on Apple platforms, where file descriptors are scarce. Closing sends the final tracker announcements without waiting for UDP replies, which cannot arrive once the sockets are closed; HTTP trackers get up to two seconds.
+Host names are resolved in parallel, up to 24 at a time, so trackers whose names do not resolve no longer delay the others. A lookup cannot be interrupted and may outlive the engine that started it, so the shared library stays loaded once an engine was created. While a torrent waits for metadata, new peers are tried at a higher rate within the session's connection limit, except on Apple platforms, where file descriptors are scarce. Closing sends the final tracker announcements without waiting for UDP replies, which cannot arrive once the sockets are closed; HTTP trackers get up to two seconds.
 
 Metadata of the 128 most recently used torrents is kept across restarts until the torrent is removed. Reclaiming the disk cache deletes payload data but not saved metadata.

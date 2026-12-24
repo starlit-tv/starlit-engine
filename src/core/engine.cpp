@@ -12,7 +12,10 @@
 #include <string>
 
 #if defined(__APPLE__)
+#include <dlfcn.h>
 #include <sys/resource.h>
+#elif defined(_WIN32)
+#include <windows.h>
 #endif
 
 #if defined(NUVIO_ENGINE_HAS_LIBTORRENT)
@@ -52,6 +55,26 @@ void raise_file_descriptor_limit() {
     }
     limit.rlim_cur = target;
     static_cast<void>(setrlimit(RLIMIT_NOFILE, &limit));
+#endif
+}
+
+// Name lookups cannot be interrupted, so one may outlive the engine that started
+// it. Unloading the library would take the code away from under that thread. JNA,
+// for example, unloads a library that is no longer referenced. Linux builds use
+// the linker flag "nodelete" instead.
+void keep_library_loaded() {
+#if defined(_WIN32)
+    HMODULE library = nullptr;
+    static_cast<void>(GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        reinterpret_cast<LPCWSTR>(&keep_library_loaded),
+        &library
+    ));
+#elif defined(__APPLE__)
+    Dl_info library{};
+    if (dladdr(reinterpret_cast<const void*>(&keep_library_loaded), &library) != 0) {
+        static_cast<void>(dlopen(library.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE));
+    }
 #endif
 }
 
@@ -360,6 +383,7 @@ nuvio_engine_status nuvio_engine_create(
         return NUVIO_ENGINE_STATUS_INVALID_ARGUMENT;
     }
     raise_file_descriptor_limit();
+    keep_library_loaded();
     try {
         const auto stream_inactivity_timeout = config->struct_size >= config_v2_size
             ? config->stream_inactivity_timeout_milliseconds

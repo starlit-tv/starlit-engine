@@ -60,6 +60,7 @@ if readelf -d "$library" | grep -E 'RPATH|RUNPATH' >/dev/null; then
 fi
 readelf -lW "$library" | grep -E 'GNU_RELRO' >/dev/null || fail "GNU RELRO is missing"
 readelf -d "$library" | grep -E 'BIND_NOW|FLAGS.*NOW' >/dev/null || fail "immediate binding is missing"
+readelf -d "$library" | grep -E 'NODELETE' >/dev/null || fail "library can be unloaded under a running name lookup"
 if readelf -d "$library" | grep -E 'TEXTREL' >/dev/null; then
     fail "shared library contains text relocations"
 fi
