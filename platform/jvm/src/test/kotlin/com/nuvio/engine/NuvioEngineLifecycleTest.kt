@@ -14,6 +14,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -40,6 +41,57 @@ class NuvioEngineLifecycleTest {
             assertEquals(torrentId, added.await())
             // One wait delivered the event. Polling every 20 ms would need many.
             assertTrue(api.awaitWaiting() - waits <= 2)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun idleEngineRarelyPollsForEvents() = runTest {
+        val api = FakeNuvioNativeApi()
+        val engine = createEngine(api)
+        try {
+            api.awaitWaiting()
+            val pollsBefore = api.pollCount
+            Thread.sleep(500)
+            // Only the stats sample once per second ends an idle wait.
+            assertTrue(api.pollCount - pollsBefore <= 1, "polled ${api.pollCount - pollsBefore} times")
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun slowCommandCompletesPromptlyAfterALongWait() = runTest {
+        val api = FakeNuvioNativeApi()
+        val engine = createEngine(api)
+        try {
+            val added = async { engine.addMagnet("magnet:?xt=urn:btih:slow") }
+            runCurrent()
+            val waits = api.awaitWaiting()
+            // Outlast one wait, so the event arrives in a later one.
+            while (api.awaitWaiting() == waits) Thread.sleep(10)
+            val enqueued = System.nanoTime()
+            api.enqueue(nativeEvent(type = 2, requestId = 1, torrentId = torrentId))
+            assertEquals(torrentId, added.await())
+            assertTrue(System.nanoTime() - enqueued < 500_000_000L)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun idleEngineStillDeliversUnsolicitedEvents() = runTest {
+        val api = FakeNuvioNativeApi()
+        val engine = createEngine(api)
+        try {
+            val received = async { engine.events.first() }
+            runCurrent()
+            api.awaitWaiting()
+            val enqueued = System.nanoTime()
+            api.enqueue(nativeEvent(type = 3, requestId = 0, torrentId = torrentId, message = "disk full"))
+            assertEquals("disk full", received.await().message)
+            assertTrue(System.nanoTime() - enqueued < 500_000_000L)
         } finally {
             engine.close()
         }
