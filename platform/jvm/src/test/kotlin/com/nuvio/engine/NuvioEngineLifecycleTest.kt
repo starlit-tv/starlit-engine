@@ -10,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.async
@@ -27,22 +28,62 @@ class NuvioEngineLifecycleTest {
     private val streamId = "2".repeat(64)
 
     @Test
-    fun submissionWakesIdleLoopBeforeNextPeriodicPoll() = runTest {
+    fun eventsReachWaitingCommandsWithoutPolling() = runTest {
         val api = FakeNuvioNativeApi()
         val engine = createEngine(api)
         try {
-            runCurrent()
-            advanceTimeBy(1)
+            val waits = api.awaitWaiting()
             val added = async { engine.addMagnet("magnet:?xt=urn:btih:first") }
             runCurrent()
+            assertFalse(added.isCompleted)
             api.enqueue(nativeEvent(type = 2, requestId = 1, torrentId = torrentId))
-            advanceTimeBy(4)
-            runCurrent()
-            assertTrue(added.isCompleted)
             assertEquals(torrentId, added.await())
+            // One wait delivered the event. Polling every 20 ms would need many.
+            assertTrue(api.awaitWaiting() - waits <= 2)
         } finally {
             engine.close()
         }
+    }
+
+    @Test
+    fun closeEndsTheNativeWaitBeforeDestroyingTheEngine() = runTest {
+        val api = FakeNuvioNativeApi()
+        val engine = createEngine(api)
+        api.awaitWaiting()
+        engine.close()
+        assertEquals(listOf(42L), api.destroyedHandles)
+        assertFalse(api.destroyedWhileWaiting)
+    }
+
+    @Test
+    fun closeFailsCommandsThatAreStillPending() = runTest {
+        val api = FakeNuvioNativeApi()
+        val engine = createEngine(api)
+        supervisorScope {
+            val pending = async { engine.addMagnet("magnet:?xt=urn:btih:pending") }
+            runCurrent()
+            engine.close()
+            assertFailsWith<IllegalStateException> { pending.await() }
+        }
+    }
+
+    @Test
+    fun pollFailureFailsPendingAndLaterCommands() = runTest {
+        val api = FakeNuvioNativeApi()
+        val engine = createEngine(api)
+        try {
+            supervisorScope {
+                val pending = async { engine.addMagnet("magnet:?xt=urn:btih:pending") }
+                runCurrent()
+                api.pollError = NuvioEngineException(9, "poll failed")
+                api.enqueue(nativeEvent(type = 1, requestId = 0))
+                assertFailsWith<NuvioEngineException> { pending.await() }
+                assertFailsWith<IllegalStateException> { engine.files(torrentId) }
+            }
+        } finally {
+            engine.close()
+        }
+        assertEquals(listOf(42L), api.destroyedHandles)
     }
 
     @Test

@@ -228,6 +228,28 @@ Java_com_nuvio_engine_internal_NativeBridge_nativeAddTorrentData(
     return make_command_result(env, status, request_id);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_engine_internal_NativeBridge_nativeWaitEvent(
+    JNIEnv*,
+    jobject,
+    const jlong handle,
+    const jint timeout_milliseconds
+) {
+    static_cast<void>(nuvio_engine_wait_event(
+        engine_from_handle(handle),
+        static_cast<std::uint32_t>(timeout_milliseconds)
+    ));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_engine_internal_NativeBridge_nativeCancelWait(
+    JNIEnv*,
+    jobject,
+    const jlong handle
+) {
+    static_cast<void>(nuvio_engine_cancel_wait(engine_from_handle(handle)));
+}
+
 extern "C" JNIEXPORT jobject JNICALL
 Java_com_nuvio_engine_internal_NativeBridge_nativePollEvent(
     JNIEnv* const env,

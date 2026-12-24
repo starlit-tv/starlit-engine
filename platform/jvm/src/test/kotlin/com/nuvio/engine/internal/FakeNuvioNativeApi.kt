@@ -6,6 +6,8 @@ import com.nuvio.engine.NuvioStreamStats
 import com.nuvio.engine.NuvioTorrentFile
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 internal class FakeNuvioNativeApi : NuvioNativeApi {
     var reportedApiVersion = 3
@@ -19,9 +21,10 @@ internal class FakeNuvioNativeApi : NuvioNativeApi {
         0,
         NuvioStreamStats(0, 0, 0, 0, 0),
     )
-    var pollError: Throwable? = null
+    @Volatile var pollError: Throwable? = null
     var createdConfig: NuvioEngineConfig? = null
     val destroyedHandles = mutableListOf<Long>()
+    @Volatile var destroyedWhileWaiting = false
     val submittedMagnets = mutableListOf<String>()
     val submittedTorrents = mutableListOf<ByteArray>()
     val preparedStreams = mutableListOf<PreparedStreamCall>()
@@ -29,7 +32,12 @@ internal class FakeNuvioNativeApi : NuvioNativeApi {
     val removedTorrents = mutableListOf<String>()
     val reclaimTargets = mutableListOf<Long>()
     private val nextRequestId = AtomicLong(1)
+    private val lock = ReentrantLock()
+    private val changed = lock.newCondition()
     private val events = ArrayDeque<NativeEvent>()
+    private var waiting = false
+    private var waitCancelled = false
+    private var completedWaits = 0
 
     data class PreparedStreamCall(
         val torrentId: String,
@@ -52,6 +60,7 @@ internal class FakeNuvioNativeApi : NuvioNativeApi {
     }
 
     override fun destroy(handle: Long) {
+        lock.withLock { destroyedWhileWaiting = waiting }
         destroyedHandles += handle
     }
 
@@ -67,7 +76,27 @@ internal class FakeNuvioNativeApi : NuvioNativeApi {
 
     override fun pollEvent(handle: Long): NativeEvent? {
         pollError?.let { throw it }
-        return synchronized(events) { events.pollFirst() }
+        return lock.withLock { events.pollFirst() }
+    }
+
+    override fun waitEvent(handle: Long, timeoutMilliseconds: Int) {
+        lock.withLock {
+            var remaining = timeoutMilliseconds * 1_000_000L
+            waiting = true
+            changed.signalAll()
+            while (events.isEmpty() && !waitCancelled && remaining > 0L) {
+                remaining = changed.awaitNanos(remaining)
+            }
+            waiting = false
+            completedWaits++
+        }
+    }
+
+    override fun cancelWait(handle: Long) {
+        lock.withLock {
+            waitCancelled = true
+            changed.signalAll()
+        }
     }
 
     override fun files(handle: Long, torrentId: String): NativeFilesResult = filesResult
@@ -104,7 +133,16 @@ internal class FakeNuvioNativeApi : NuvioNativeApi {
     }
 
     fun enqueue(event: NativeEvent) {
-        synchronized(events) { events.addLast(event) }
+        lock.withLock {
+            events.addLast(event)
+            changed.signalAll()
+        }
+    }
+
+    /** Returns once the engine is blocked in [waitEvent], with the number of waits so far. */
+    fun awaitWaiting(): Int = lock.withLock {
+        while (!waiting) changed.await()
+        completedWaits
     }
 
     fun nextRequestId(): Long = nextRequestId.get()

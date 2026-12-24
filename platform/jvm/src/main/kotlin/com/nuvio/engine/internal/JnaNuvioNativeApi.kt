@@ -109,6 +109,14 @@ internal class JnaNuvioNativeApi(
         )
     }
 
+    override fun waitEvent(handle: Long, timeoutMilliseconds: Int) {
+        library.nuvio_engine_wait_event(pointer(handle), timeoutMilliseconds)
+    }
+
+    override fun cancelWait(handle: Long) {
+        library.nuvio_engine_cancel_wait(pointer(handle))
+    }
+
     override fun files(handle: Long, torrentId: String): NativeFilesResult {
         val id = nativeString(torrentId)
         val count = SizeTByReference()
